@@ -1,0 +1,60 @@
+/// Proves `decide` right for every order in which you, another app and saving can take turns.
+/// Every version of a note gets a number. The rule: whatever anyone wrote is on screen, in the file,
+/// in a copy, or was changed by someone who had it in front of them.
+namespace bloodliner.sync_spec
+
+const VERSIONS: u8 = 7
+
+@derive(Copy, Eq, Hash, Show)
+struct State { ours: u8, seen: u8, now: u8, next: u8, copies: u8, unsettled: bool, lost: bool }
+
+@derive(Copy, Eq, Show)
+enum Act { You, OtherApp, Look }
+
+@derive(Copy)
+struct Rules { careless: bool = false }
+
+impl verify.Model<State, Act> for Rules {
+    fn init(_m: Self, mut out: Vec<State>) {
+        out.push(State { ours: 0, seen: 0, now: 0, next: 1, copies: 0, unsettled: false, lost: false })
+    }
+    fn actions(_m: Self, _s: State, mut out: Vec<Act>) { out.push(.You); out.push(.OtherApp); out.push(.Look) }
+    fn step(m: Self, s: State, a: Act) -> Option<State> {
+        if s.lost || s.unsettled || (s.next > VERSIONS && !(a is .Look)) { return .None }
+        let t = s
+        match a {
+            // You change what's on screen, and another app changes what's in the file.
+            .You => { t.ours = s.next; t.next += 1 }
+            .OtherApp => { t.now = s.next; t.next += 1 }
+            .Look => {
+                let plan: bloodliner.Sync = if m.careless { .Write } else { bloodliner.decide(s.ours, s.seen, s.now) }
+                match plan {
+                    .Nothing => t.seen = s.now
+                    .Write => { t.lost = s.now != s.seen; t.now = s.ours; t.seen = s.ours }
+                    .Take => { t.lost = s.ours != s.seen; t.ours = s.now; t.seen = s.now }
+                    .Fork => { t.copies += 1; t.ours = s.now; t.seen = s.now }
+                }
+                t.unsettled = t.ours != t.now || t.seen != t.now
+            }
+        }
+        .Some(t)
+    }
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.lost { broken.push(verify.FailureId.invariant("sync", .Custom("nothing anyone wrote is lost"))) }
+        if s.unsettled { broken.push(verify.FailureId.invariant("sync", .Custom("looking settles it"))) }
+    }
+}
+
+impl verify.Named<Act> for Rules { fn action_name(_m: Self, a: Act) -> str { "$a" } }
+
+test "saving never loses anything anyone wrote" {
+    let spec = verify.spec<Rules, State, Act>(Rules {})
+    let found = spec.try_explore(.{ name: "sync" })
+    assert found.verdict is .Proved { .. }
+}
+
+test "the proof notices a save that doesn't look first" {
+    let spec = verify.spec<Rules, State, Act>(Rules { careless: true })
+    let found = spec.try_explore(.{ name: "careless" })
+    assert found.verdict is .Violated { .. }
+}

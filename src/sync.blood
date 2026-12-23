@@ -1,0 +1,19 @@
+/// What to do about a note whose file may have changed. There are three versions of it to compare:
+/// ours, what the file said when we last looked, and what it says now. `sync_tests.blood` proves
+/// that following this never loses anything anyone wrote.
+namespace bloodliner
+
+@derive(Copy, Eq, Show)
+pub enum Sync {
+    Nothing
+    /// Only we changed it, so save.
+    Write
+    /// Only someone else did, so show theirs.
+    Take
+    /// Both did. Theirs stays in the file, and ours goes into a copy next to it.
+    Fork
+}
+
+pub fn decide<T: Eq>(ours: T, seen: T, now: T) -> Sync {
+    if ours == now { .Nothing } else if now == seen { .Write } else if ours == seen { .Take } else { .Fork }
+}
