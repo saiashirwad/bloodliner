@@ -130,15 +130,26 @@ pub fn App.open(mut a: App, name: str) needs { World } {
 }
 
 pub fn App.go_back(mut a: App) needs { World } {
-    let .Some(to) = (try a.back.pop()).ok() else { return }
+    let .Some(to) = a.last_there(true) else { return }
     a.forward.push(a.name.clone())
     a.show(to)
 }
 
 pub fn App.go_forward(mut a: App) needs { World } {
-    let .Some(to) = (try a.forward.pop()).ok() else { return }
+    let .Some(to) = a.last_there(false) else { return }
     a.back.push(a.name.clone())
     a.show(to)
+}
+
+/// Takes the last note off the way back, or forward. Notes that are gone by now are skipped.
+fn App.last_there(mut a: App, back: bool) -> Option<str> needs { World } {
+    // The open one may not have been saved yet, and going back to it has to work.
+    a.save()
+    loop {
+        let last = if back { (try a.back.pop()).ok() } else { (try a.forward.pop()).ok() }
+        let .Some(name) = last else { return .None }
+        if name != a.name && !(a.library.read(name) is .Gone) { return .Some(name) }
+    }
 }
 
 fn App.show(mut a: App, name: str) needs { World } {

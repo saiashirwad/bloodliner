@@ -403,6 +403,28 @@ test "whatever anyone does, everything stays in step and nothing they wrote is l
 
 // What people do
 
+test "going back and forward keeps your place, and skips notes that are gone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        for n in ["A", "B", "C"] { put(n, "- one $n\n- two\n")? }
+        let b = Bench.open("A")?
+        b.key(.Down)
+        b.click(b.at_side("B", false).0, b.at_side("B", false).1)
+        b.click(b.at_side("C", false).0, b.at_side("C", false).1)
+        b.cmd('[')
+        assert b.stage.app.name == "B"
+        b.cmd('[')
+        assert b.stage.app.name == "A" && b.here() == "two" && b.stage.app.outline.caret == 3
+        std.sys.Fs.remove("$HOME/B.md")?
+        b.wait(2500)
+        b.cmd(']')
+        assert b.stage.app.name == "C"
+        b.cmd(']')
+        assert b.stage.app.name == "C"
+        b.cmd('[')
+        assert b.stage.app.name == "A"
+    }
+}
+
 test "pasting an address over selected words, and words with spaces around them" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- see this\n")?
