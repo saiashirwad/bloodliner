@@ -10,3 +10,10 @@ test "the caret never lands inside an emoji" {
     let o = Outline.from_markdown("- abcdef\n- 👩🏽‍💻\n- e\u{301}\n")
     for caret in 0..7u64 { o.go(0, caret); o.down(); assert o.caret == 0; o.go(2, caret); assert o.caret == 0 || o.caret == 3 }
 }
+
+test "a row is always one line" {
+    let o = Outline {}
+    o.type_text("one\ntwo\r\nthree\r", 3, true)
+    assert o.rows[0].text == "one two  three "
+    assert Outline.from_markdown(o.markdown()).rows.len() == 1
+}

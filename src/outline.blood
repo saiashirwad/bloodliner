@@ -293,10 +293,11 @@ pub fn Outline.redo(mut o: Outline) {
 
 // Editing one row
 
-/// The row's text after a keystroke. A run of typing is one undo step until `new_step`.
+/// The row's text after a keystroke. A run of typing is one undo step until `new_step`. A row is one
+/// line, so a line break in the text becomes a space.
 pub fn Outline.type_text(mut o: Outline, move text: str, caret: u64, new_step: bool) {
     if !o.typing || new_step { o.remember() }
-    o.rows[o.at].text = move text
+    o.rows[o.at].text = if text.contains("\n") || text.contains("\r") { text.replace("\n", " ").replace("\r", " ") } else { move text }
     o.caret = caret
     o.typing = true
     o.rev += 1
