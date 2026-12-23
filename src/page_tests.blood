@@ -169,7 +169,7 @@ test "notes you left keep what they say and their latest steps, within the limit
     for n in 0..1 + random.pick(4) {
         let (o, _) = some_page(mut random)
         for _ in 0..random.pick(20) { change(mut o, mut random) }
-        shelf.push(Shelved { name: "$n", text: "", outline: move o, format: Format {}, scroll: 0.0 })
+        shelf.push(Shelved { name: "$n", text: "", outline: move o, format: Format {}, scroll: 0.0, saved: 0 })
     }
     let before = shelf.clone()
     let most = random.pick(400)

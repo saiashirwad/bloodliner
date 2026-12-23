@@ -21,6 +21,8 @@ pub enum Msg {
     Side { msg: SidebarMsg }
     Box { msg: PaletteMsg }
     Pick { msg: SuggestMsg }
+    /// Something else took the keyboard, such as a click on an empty part of the sidebar.
+    Blur
     Run { command: Command }
     Paste { text: str }
     PastePicture { png: Vec<u8> }
@@ -31,6 +33,8 @@ pub enum Msg {
     Resize { w: f32, h: f32 }
     /// Another app may have changed something.
     Look
+    /// A message has been up long enough.
+    Hush { told: u64 }
     Save
 }
 
@@ -52,10 +56,13 @@ pub enum Hold {
 pub enum Errand { Copy { text: str }, Paste, PickFolder, PickPicture }
 
 /// A note you've had open. It keeps its undo history and its place.
-struct Shelved { name: str, text: str, outline: Outline, format: Format, scroll: f32 }
+struct Shelved { name: str, text: str, outline: Outline, format: Format, scroll: f32, saved: u64 }
 
-/// How many rows the undo histories on the shelf may hold together. Every step back is a copy of the
-/// whole note, so without a limit fifty big notes would fill the Mac's memory. This is around 100 MB.
+/// Whether it has changes that couldn't be saved, because the disk was full for one.
+fn Shelved.unsaved(s: Shelved) -> bool { s.outline.rev != s.saved }
+
+/// How many rows the undo histories on the shelf may hold together. The newest step of each is a copy of
+/// the whole note, so without a limit fifty big notes could fill the Mac's memory. This is around 100 MB.
 const MOST_SHELVED: u64 = 200_000
 
 /// Forgets undo steps, from the notes you left longest ago first, until the rest is within `most`
@@ -112,7 +119,11 @@ pub struct App {
     /// What we last put on the clipboard, so our own rows come back exactly as they were.
     copied: str = ""
     errand: Option<Errand> = .None
+    /// What went wrong, for a while or until a note that couldn't be saved is. `told` counts them, so
+    /// an older one's time running out doesn't take a newer one away.
     problem: str = ""
+    failing: bool = false
+    told: u64 = 0
 }
 
 /// The strip at the top belongs to macOS: it's where you drag the window.
@@ -147,15 +158,26 @@ pub fn App.open(mut a: App, name: str) needs { World } {
 }
 
 pub fn App.go_back(mut a: App) needs { World } {
-    let .Some(to) = (try a.back.pop()).ok() else { return }
+    let .Some(to) = a.last_there(true) else { return }
     a.forward.push(a.name.clone())
     a.show(to)
 }
 
 pub fn App.go_forward(mut a: App) needs { World } {
-    let .Some(to) = (try a.forward.pop()).ok() else { return }
+    let .Some(to) = a.last_there(false) else { return }
     a.back.push(a.name.clone())
     a.show(to)
+}
+
+/// Takes the last note off the way back, or forward. Notes that are gone by now are skipped.
+fn App.last_there(mut a: App, back: bool) -> Option<str> needs { World } {
+    // The open one may not have been saved yet, and going back to it has to work.
+    a.save()
+    loop {
+        let last = if back { (try a.back.pop()).ok() } else { (try a.forward.pop()).ok() }
+        let .Some(name) = last else { return .None }
+        if name != a.name && !(a.library.read(name) is .Gone) { return .Some(name) }
+    }
 }
 
 fn App.show(mut a: App, name: str) needs { World } {
@@ -166,7 +188,7 @@ fn App.show(mut a: App, name: str) needs { World } {
         let text = a.seen()
         let outline = std.mem.replace(mut a.outline, Outline {})
         let format = std.mem.replace(mut a.format, Format {})
-        a.shelf.push(Shelved { name: move me, text: move text, outline: move outline, format: move format, scroll: a.scroll })
+        a.shelf.push(Shelved { name: move me, text: move text, outline: move outline, format: move format, scroll: a.scroll, saved: a.saved })
         trim_shelf(mut a.shelf, MOST_SHELVED)
     }
     a.name = name.clone()
@@ -174,19 +196,22 @@ fn App.show(mut a: App, name: str) needs { World } {
     // It may have come from another app since the last look.
     if a.library.find(name) is .None && a.library.read(name) is .Says { text } { a.library.note_seen(name, text) }
     let text = a.seen()
-    let kept = a.shelf.find_index { s => s.name == name && s.text == text }
+    let kept = a.shelf.find_index { s => s.name == name && (s.text == text || s.unsaved()) }
     if kept is .Some(i) && a.shelf.try_remove(i) is .Some(s) {
         a.scroll = s.scroll
         a.outline = move s.outline
         a.format = move s.format
+        a.saved = s.saved
+        // The next save compares with what this was written over.
+        if s.text != text { let was = s.text.clone(); a.library.note_seen(name, was) }
     } else {
         let note = read_note(text)
         a.outline = Outline.from_rows(move note.rows)
         a.format = move note.format
         let end = a.outline.rows[0].text.len()
         a.outline.go(0, end)
+        a.saved = a.outline.rev
     }
-    a.saved = a.outline.rev
     a.recent.retain { r => r != name }
     a.recent.push(name.clone())
     if a.recent.len() > 30 { let _ = a.recent.try_remove(0) }
@@ -208,17 +233,41 @@ pub fn App.save(mut a: App) needs { World } {
     a.settle(write_note(a.outline.rows, a.format))
 }
 
+/// Tries again to save notes you've left that couldn't be saved then.
+fn App.save_shelf(mut a: App) needs { World } {
+    for i in 0..a.shelf.len() {
+        if !a.shelf[i].unsaved() { continue }
+        let name = a.shelf[i].name.clone()
+        let ours = write_note(a.shelf[i].outline.rows, a.shelf[i].format)
+        let now = match a.library.read(name) { .Says { text } => text.clone(), .Gone => a.shelf[i].text.clone(), .Unreadable => "" }
+        let free = a.library.read(name) is .Unreadable || decide(ours, a.shelf[i].text, now) is .Take | .Fork
+        let to = if free { a.free_name("$name (my copy)") } else { name.clone() }
+        if ours != now && !a.write(to, ours) { continue }
+        a.shelf[i].saved = a.shelf[i].outline.rev
+        a.shelf[i].text = move ours
+        if to != name { a.problem = "What you wrote in “${title_of(name)}” is in “${title_of(to)}”." }
+    }
+}
+
 /// Looks for changes other apps made, to this note and to the rest.
 pub fn App.look(mut a: App) needs { World } {
     if a.name.len() > 0 {
         let ours = if a.outline.rev == a.saved { a.seen() } else { write_note(a.outline.rows, a.format) }
         a.settle(move ours)
     }
-    let mine = a.name.clone()
-    let changed = try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
-    if changed { a.mentions = a.library.mentions(a.name) }
+    a.save_shelf()
+    if a.scan() { a.find_mentions() }
     a.measure_pictures()
 }
+
+/// Reads the folder again, all but the open note, and answers whether anything in it changed.
+fn App.scan(mut a: App) -> bool needs { World } {
+    let mine = a.name.clone()
+    try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
+}
+
+/// Looks up what links here again, and makes room for it on the page.
+fn App.find_mentions(mut a: App) { a.mentions = a.library.mentions(a.name); a.lay_out() }
 
 /// Brings our version of the note, the one we last saw and the one in the file together. See
 /// `sync.blood` for why nothing gets lost.
@@ -236,7 +285,7 @@ fn App.settle(mut a: App, move ours: str) needs { World } {
         .Write => if a.write(name, ours) { a.saved = a.outline.rev }
         .Take => a.take(now)
         .Fork => {
-            let spare = a.library.free_name("$name (my copy)")
+            let spare = a.free_name("$name (my copy)")
             if !a.write(spare, ours) { return }
             a.take(now)
             a.problem = "Another app changed this note too. What you wrote is in “${title_of(spare)}”."
@@ -248,7 +297,7 @@ fn App.settle(mut a: App, move ours: str) needs { World } {
 /// carry on in a copy.
 fn App.step_aside(mut a: App, ours: str) needs { World } {
     let old = a.name.clone()
-    let spare = a.library.free_name("$old (my copy)")
+    let spare = a.free_name("$old (my copy)")
     if !a.write(spare, ours) { return }
     a.name = spare.clone()
     a.saved = a.outline.rev
@@ -256,29 +305,70 @@ fn App.step_aside(mut a: App, ours: str) needs { World } {
     a.problem = "“${title_of(old)}” can't be read any more, so you're now writing in “${title_of(spare)}”."
 }
 
+/// A name that's free on the disk too, where another app may have just used it.
+fn App.free_name(a: App, name: str) -> str needs { World } {
+    let out = a.library.free_name(name)
+    let n: u64 = 2
+    while a.library.find(out) is .Some(_) || ((try std.sys.Fs.exists(a.library.file(out))).ok() ?? false) { out = "$name $n"; n += 1 }
+    out
+}
+
 fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
-    try { a.library.save(name, text)?; a.problem = ""; true }
-    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; false } }
+    let new = a.library.find(name) is .None
+    try { a.library.save(name, text)? }
+    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; a.failing = true; return false } }
+    if a.failing { a.failing = false; a.problem = "" }
+    // Links that led nowhere may lead here now.
+    if new { a.find_mentions() }
+    true
 }
 
 /// Shows a newer version of the open note. Undo brings the old one back.
 fn App.take(mut a: App, text: str) needs { World } {
+    let (seen, scroll) = (a.sees_caret(), a.scroll)
+    let (at, caret, says) = (a.outline.at, a.outline.caret, a.row().text.clone())
+    let page: Option<(u64, str)> = if a.outline.page() is .Some(p) { .Some((p, a.outline.rows[p].text.clone())) } else { .None }
     let note = read_note(text)
     a.format = move note.format
-    a.outline.replace(move note.rows)
+    a.outline.replace(if note.rows.len() > 0 { move note.rows } else { [Row { id: 0 }] })
     a.saved = a.outline.rev
+    if page is .Some((p, title)) && a.outline.same_row(title, p) is .Some(i) && !a.outline.rows[i].plain() { a.outline.zoom = .Some(a.outline.rows[i].id) }
+    // The row may be gone or say something else now. Then it's the one in its place, on this page.
+    let (first, end) = if a.outline.page() is .Some(p) { (p, a.outline.end_of(p)) } else { (0u64, a.outline.rows.len()) }
+    let i = a.outline.same_row(says, at) ?? std.num.clamp(at, first, end - 1)
+    a.outline.show(i)
+    // The caret is only in the same place if what's in front of it is still the same.
+    if a.outline.rows[i].text.starts_with(says[0..caret]) { a.outline.go(i, caret) }
     let name = a.name.clone()
     a.library.note_seen(name, text)
+    a.let_go()
     a.sync()
+    // Someone who has scrolled away to read stays where they are.
+    if !seen { a.scroll = scroll; a.scroll_by(0.0) }
+}
+
+/// The row that says this, nearest to where it was. Rows from a file have no other way to be told
+/// apart.
+fn Outline.same_row(o: Outline, text: str, was: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let far = o.rows.len() + was
+    for i in 0..o.rows.len() {
+        let off = if i > was { i - was } else { was - i }
+        if o.rows[i].text == text && off < far { best = .Some(i); far = off }
+    }
+    best
 }
 
 /// Gives a note or folder a new name or place, and fixes the links to it.
 fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
     if from == to { return }
-    let taken = if folder { a.library.folders.contains(to) } else { a.library.find(to) is .Some(i) && a.library.notes[i].name != from }
-    if taken { a.problem = "There's already something called “${title_of(to)}” there."; return }
-    // This reads what other apps changed first, so fixing links in those notes can't undo that.
+    // This reads what other apps changed first, so fixing links in those notes can't undo that, and
+    // a note that was only just made isn't written over.
     a.look()
+    // To macOS, a name with other capitals is the same file, and that's fine if it's this one.
+    let same = std.text.lower(from) == std.text.lower(to)
+    let taken = if folder { a.library.folders.contains(to) } else { !same && !(a.library.read(to) is .Gone) }
+    if taken { a.problem = "There's already something called “${title_of(to)}” there."; return }
     if !folder && a.library.find(from) is .None { a.name = to.clone(); a.sidebar.show(to); return }
     try { a.library.rename(from, to, folder)?; a.problem = "" } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't rename “${title_of(from)}”: $kind"; return } }
     if folder { a.sidebar.renamed(from, to) }
@@ -287,10 +377,12 @@ fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
     rename_in(mut a.recent, from, to, folder)
     for s in mut a.shelf { if new_name(s.name, from, to, folder) is .Some(new) { s.name = move new } }
     if new_name(a.name, from, to, folder) is .Some(new) { a.name = move new }
+    // Which folders there are may have changed too.
+    let _ = a.scan()
     // This note may have linked to it.
     let text = a.seen()
-    if text != write_note(a.outline.rows, a.format) { a.take(text) }
-    a.mentions = a.library.mentions(a.name)
+    if a.library.find(a.name) is .Some(_) && text != write_note(a.outline.rows, a.format) { a.take(text) }
+    a.find_mentions()
 }
 
 fn rename_in(mut names: Vec<str>, from: str, to: str, folder: bool) {
@@ -308,7 +400,7 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
     forget(mut a.forward, name, folder)
     forget(mut a.recent, name, folder)
     a.shelf.retain { s => s.name != name && !(folder && is_in(s.name, name)) }
-    if a.name != name && !(folder && is_in(a.name, name)) { a.mentions = a.library.mentions(a.name); return }
+    if a.name != name && !(folder && is_in(a.name, name)) { a.find_mentions(); return }
     let next = if a.recent.len() > 0 { a.recent[a.recent.len() - 1].clone() } else if a.library.notes.len() > 0 { a.library.notes[0].name.clone() } else { "Untitled" }
     // It's gone, so there's nothing to keep of it.
     a.name = ""
@@ -319,12 +411,19 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
 // Messages
 
 pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
+    let was = a.problem.clone()
+    a.take_turn(move msg, mut cmds)
+    if a.problem.len() > 0 && a.problem != was { a.told += 1; cmds.after(std.time.millis(8000), .Hush { told: a.told }) }
+}
+
+fn App.take_turn(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
     let rev = a.outline.rev
+    let zoom = a.outline.zoom
     let name = a.name.clone()
     match move msg {
         .Move { x, y } => { a.move_to(x, y, mut cmds); return }
         .Leave => { a.x = -1.0; a.y = -1.0; a.hover = .Nothing; return }
-        .Wheel(dy) => { a.scroll_by(dy); a.look_under(); return }
+        .Wheel(dy) => { a.scroll_by(dy); return }
         .Glide => { a.glide(mut cmds); return }
         .Save => { a.waiting -= std.num.min(a.waiting, 1); if a.waiting == 0 { a.save() }; return }
         .Key { key, mods } => a.press(key, mods)
@@ -349,14 +448,24 @@ pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
             }
         }
         .Pick(msg) => a.pick(msg)
+        // Every message ends by giving the keyboard back, and that's all this one is for.
+        .Blur => {}
         .Run(command) => a.run(command)
         .Paste(text) => a.paste(text)
         .PastePicture(png) => a.paste_picture(png)
         .PasteFiles(paths) => a.paste_files(paths)
         .Ready => return
-        .Resize { w, h } => { a.w = w; a.h = h; a.lay_out(); a.scroll_by(0.0) }
+        .Hush { told } => { if told == a.told && !a.failing { a.problem = "" }; return }
+        .Resize { w, h } => {
+            let seen = a.sees_caret()
+            a.w = w
+            a.h = h
+            a.lay_out()
+            if seen { a.follow() }
+        }
         .Look => a.look()
     }
+    if a.outline.rev != rev || a.outline.zoom != zoom { a.let_go() }
     if a.name == name && a.outline.rev != rev && a.outline.rev != a.saved { a.waiting += 1; cmds.after(std.time.millis(300), .Save) }
     cmds.focus(if a.palette is .Some(_) { palette_box(box_scope()) } else { field_id() })
 }
@@ -518,12 +627,17 @@ fn App.go_to_heading(mut a: App, link: str) {
 
 fn App.press(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { World } {
     if key is .Escape && a.hold is .Carry { a.hold = .Nothing; a.landing = .None; return }
+    if key is .Escape && a.sidebar.drag is .Some(_) { let none = ui.Cmds.new<SidebarMsg>(); let _ = a.sidebar.on(.GiveUp, mut none); return }
     if a.suggest is .Some(_) && SuggestMsg.from_key(key, mods) is .Some(msg) { a.pick(msg); return }
     a.suggest = .None
     let aim = a.aim
     a.aim = .None
     if Command.from_key(key, mods) is .Some(command) { a.run(command); return }
-    if a.press_anywhere(key, mods) { a.sync() }
+    // What's selected stays selected, because that's what gets pasted over.
+    if key is .Char(ch) && ch == 'v' && mods.cmd { a.errand = .Some(.Paste); return }
+    // Looking further doesn't move the caret, and typing comes back to it.
+    if key is .PageUp | .PageDown { let far = a.view_h() - 2.0 * NEAR_EDGE; a.scroll_by(if key is .PageDown { far } else { 0.0 - far }); return }
+    if a.press_anywhere(key, mods) { if key is .Tab | .Up | .Down { a.sync_marks() } else { a.sync() } }
     else if a.outline.selecting() { a.press_rows(key, mods); a.sync() }
     else if (key is .Up | .Down) && !mods.cmd && !mods.opt { a.press_line(key is .Down, mods.shift, aim) }
     else { a.press_row(key, mods) }
@@ -541,7 +655,6 @@ fn App.press_anywhere(mut a: App, key: ui.KeyIn, mods: ui.Mods) -> bool {
         .Up if mods.cmd => a.outline.fold(true)
         .Down if mods.cmd => a.outline.fold(false)
         .Backspace if mods.cmd && mods.shift => a.outline.delete()
-        .Char(ch) if mods.cmd && ch == 'v' => a.errand = .Some(.Paste)
         _ => return false
     }
     true
@@ -615,6 +728,8 @@ fn App.press_row(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
                 _ => {}
             }
             a.take_text(was, false)
+            // Taking back a letter of a [[link can make more notes fit.
+            if key is .Backspace && a.field.value != was { a.suggest = suggest(a.library, a.name, a.field.value, a.outline.caret) }
             a.follow()
             return
         }
@@ -625,7 +740,7 @@ fn App.press_row(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
 /// The keys the app handles itself. Letters and input methods go through the text field.
 pub fn ours(key: ui.KeyIn, mods: ui.Mods) -> bool {
     match key {
-        .Enter | .Tab | .Up | .Down | .Escape => true
+        .Enter | .Tab | .Up | .Down | .Escape | .PageUp | .PageDown => true
         _ => Command.from_key(key, mods) is .Some(_) || !(ui.edit_key(key, mods) is .Pass)
     }
 }
@@ -682,14 +797,18 @@ fn App.copy_rows(mut a: App) { let text = a.outline.copied(); a.copied = text.cl
 fn App.copy_text(mut a: App, move text: str) { a.errand = .Some(.Copy(move text)) }
 
 /// A line goes into the text. Several lines become rows, and rows we copied stay as they were.
-fn App.paste(mut a: App, text: str) {
+fn App.paste(mut a: App, from: str) {
+    // Some apps end lines the old Mac way or the Windows way.
+    let text = std.text.replace(std.text.replace(from, "\r\n", "\n"), "\r", "\n")
     if text.len() == 0 { return }
     let lines: u64 = 0
     for l in split_lines(text) { if l.trim().len() > 0 { lines += 1 } }
-    if text == a.copied { let note = read_note(text); a.outline.paste(move note.rows); a.sync(); return }
-    if lines > 1 || a.outline.selecting() {
-        // Among plain text, what you paste stays plain text too.
-        if a.row().plain() { let note = read_note(text); a.outline.paste(move note.rows) } else { a.outline.paste(rows_from_text(text)) }
+    let selecting = a.outline.selecting()
+    if text == a.copied || lines > 1 || selecting {
+        // Our own rows come back as they were. Among plain text, what you paste stays plain text too.
+        if text == a.copied || a.row().plain() { let note = read_note(text); a.outline.paste(move note.rows) } else { a.outline.paste(rows_from_text(text)) }
+        // Someone who was typing can go on after what they pasted.
+        if !selecting { let last = a.outline.at; a.outline.go(last, a.outline.rows[last].text.len()) }
         a.sync()
         return
     }
@@ -698,7 +817,7 @@ fn App.paste(mut a: App, text: str) {
     let line = text.trim()
     // An address pasted over some words turns them into a link.
     let address = !line.contains(" ") && (line.starts_with("https://") || line.starts_with("http://"))
-    if address && !sel.empty() { let _ = a.field.paste("[${a.field.selected()}]($line)") } else { let _ = a.field.paste(text.trim_end()) }
+    if address && !sel.empty() { let _ = a.field.paste("[${a.field.selected()}]($line)") } else { let _ = a.field.paste(if text.contains("\n") { line } else { text }) }
     a.take_text(was, true)
     a.follow()
 }
@@ -771,7 +890,7 @@ fn App.press_mouse(mut a: App, x: f32, y: f32, mods: ui.Mods, ns: u64) needs { W
         // Words that are open for editing are only words, unless you hold Cmd.
         .Link { i, n, at } => if mods.shift || (!mods.cmd && a.is_open(i, n)) { a.press_text(i, at, x, mods.shift, ns) } else { a.hold = .Press(spot) }
         .Bullet { .. } | .Picture { .. } => a.hold = .Press(spot)
-        .Arrow(i) => { a.outline.toggle_fold(i); a.sync(); a.look_under() }
+        .Arrow(i) => { a.outline.toggle_fold(i); a.sync() }
         .Check(i) => { a.outline.check(i); a.lay_out() }
         .Title => a.run(.Rename)
         .Crumb(n) => { let id = a.page.crumbs[n].id; a.outline.zoom_to(id); a.sync() }
@@ -840,11 +959,12 @@ fn App.drag(mut a: App) {
         .Text => {
             let k = a.page.row_at(y)
             let i = a.page.rows[k].i
-            if i == a.outline.at && y > HEAD - 30.0 && y < a.page.end + 30.0 {
-                a.field.drag(a.page.nearest(k, a.x, y))
+            if i == a.outline.at {
+                // Past the first or last row, it's everything up to that end.
+                a.field.drag(if y < HEAD { 0 } else if y >= a.page.end { a.field.value.len() } else { a.page.nearest(k, a.x, y) })
                 a.outline.caret = a.field.selection.caret
                 a.lay_out()
-            } else if i != a.outline.at {
+            } else {
                 // Out of the row, so from here on it's whole rows that get selected.
                 let here = a.outline.at
                 a.outline.select(here, i)
@@ -893,6 +1013,9 @@ fn App.release(mut a: App) needs { World } {
     a.look_under()
 }
 
+/// The rows have changed, so whatever the mouse was about to click or drop may not be there any more.
+fn App.let_go(mut a: App) { if a.hold is .Press | .Carry { a.hold = .Nothing; a.landing = .None } }
+
 fn App.look_under(mut a: App) { a.hover = if a.x < 0.0 { .Nothing } else { a.page.hit(a.outline, a.x, a.y + a.scroll) } }
 
 /// A hand over what can be clicked, and an I-beam over text.
@@ -919,6 +1042,9 @@ fn App.sync(mut a: App) {
     let text = a.row().text.clone()
     let caret = a.outline.caret
     a.field.set(text)
+    // The field has no odd line breaks, so it can be shorter, and then the caret would be somewhere
+    // else in each.
+    if a.field.value.len() != text.len() { let i = a.outline.at; a.outline.rows[i].text = a.field.value.clone() }
     // This snaps to whole letters and emoji, which can be several characters long.
     a.field.select(caret, caret)
     a.outline.caret = a.field.selection.caret
@@ -947,6 +1073,8 @@ pub fn App.lay_out(mut a: App) {
     let last = std.mem.replace(mut a.page, Page {})
     a.page = arrange(a.outline, s, { place, room => if picture_file(a.library.root, a.name, place) is .Some(f) { .Some(a.pictures.shown(f, room)) } else { .None } }, move last)
     a.widths = move s.widths
+    // The page may be shorter now, and there may be another row or link under the mouse.
+    a.scroll_by(0.0)
 }
 
 fn is_ascii(text: str) -> bool {
@@ -983,7 +1111,17 @@ fn App.follow(mut a: App) {
     a.scroll_by(0.0)
 }
 
+/// Whether the caret is on screen. It isn't after you've scrolled away from it.
+fn App.sees_caret(a: App) -> bool {
+    let .Some(k) = a.page.find(a.outline.at) else { return false }
+    let (_, y, h) = a.page.caret(k, a.caret())
+    y >= a.scroll && y + h <= a.scroll + a.view_h()
+}
+
 /// Where the caret is drawn, counting unfinished input.
 pub fn App.caret(a: App) -> u64 { if a.field.marked_line.len() > 0 { a.field.clause.caret } else { a.outline.caret } }
 
-fn App.scroll_by(mut a: App, dy: f32) { a.scroll = std.num.clamp(a.scroll + dy, 0.0, std.num.max(0.0, a.page.height - a.view_h())) }
+fn App.scroll_by(mut a: App, dy: f32) {
+    a.scroll = std.num.clamp(a.scroll + dy, 0.0, std.num.max(0.0, a.page.height - a.view_h()))
+    a.look_under()
+}

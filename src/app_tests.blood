@@ -1,0 +1,1071 @@
+/// The whole app, run the way the window runs it but without one: real `draw`, real `on`, and a disk,
+/// a clock and a Trash that are only pretend. The first half says what has to be true whatever
+/// anyone does, and tries long runs of anything. The second half is what people do every day.
+namespace bloodliner
+
+const HOME: str = "/notes"
+
+/// A Trash you can look in, so a deleted note still counts as somewhere.
+layer Trash.Kept: Trash needs { std.sys.Fs } {
+    fn put(path: str) fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/trash")?
+        let n: u64 = 1
+        while std.sys.Fs.exists("/trash/$n")? { n += 1 }
+        std.sys.Fs.rename(path, "/trash/$n")?
+    }
+}
+
+/// Messages wait here until the kit is done with an event, because applying them touches files.
+struct Stage { app: App = App {}, inbox: Vec<Msg> = [] }
+
+struct Due { at: u64, msg: Msg }
+
+struct Bench {
+    stage: Stage = Stage {}
+    scene: ui.Scene<Msg>
+    shell: ui.FakeShell = ui.FakeShell {}
+    later: Vec<Due> = []
+    now: u64 = 1_000_000_000
+    clip: str = ""
+    /// Whether the mouse button is down. It can't go down twice without coming up in between.
+    held: bool = false
+}
+
+fn paint_stage(d: Stage, mut v: ui.View<Msg>) { draw(d.app, mut v) }
+fn queue(mut d: Stage, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { d.inbox.push(move m); move c }
+
+fn Bench.open(name: str) -> Bench needs { World } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(HOME)?
+    let scene = ui.Scene.open<Msg>(1024, 1040.0, 720.0)
+    scene.prefer(.Instant)
+    let b = Bench { scene: move scene }
+    b.stage.app.open_library(HOME, name)?
+    b.give(.Look)
+    b
+}
+
+fn Bench.step(mut b: Bench) { b.scene.invalidate(); let _ = b.scene.step_with(b.stage, mut b.shell, ui.OutlineText {}, paint_stage) }
+
+/// Something the kit sends, such as a key.
+fn Bench.send(mut b: Bench, ev: ui.Input) needs { World } {
+    if ev is .Down { x, y } {
+        // It has to get there first, too.
+        b.send(if b.held { .Up { x, y } } else { .Move { x, y } })
+        b.held = true
+    }
+    if ev is .Up | .Cancel { b.held = false }
+    b.scene.input_with(mut b.stage, ev, paint_stage, queue)
+    b.settle()
+}
+
+/// Something the app gets told directly.
+fn Bench.give(mut b: Bench, move msg: Msg) needs { World } { b.stage.inbox.push(move msg); b.settle() }
+
+/// What `main.blood` does after every event, until there's nothing left to do.
+fn Bench.settle(mut b: Bench) needs { World } {
+    let focus = ui.Id.none()
+    while b.stage.inbox.len() > 0 {
+        for m in move std.mem.replace(mut b.stage.inbox, []) {
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut b.stage.app, move m, mut cmds)
+            while move (cmds.pop()) is .Some(e) {
+                match move e {
+                    .Focus { key } => focus = key
+                    .After { delay_ns, msg } => b.later.push(Due { at: b.now + delay_ns, msg: move msg })
+                    _ => {}
+                }
+            }
+            match move std.mem.replace(mut b.stage.app.errand, .None) {
+                .Some(.Copy { text }) => b.clip = text.clone()
+                .Some(.Paste) => b.stage.inbox.push(.Paste { text: b.clip.clone() })
+                _ => {}
+            }
+        }
+        // Letters outside the typeface are all this wide here.
+        for letter in b.stage.app.strangers() { b.stage.app.widths.odd.insert(letter.clone(), 1.2); b.stage.app.lay_out() }
+    }
+    b.step()
+    if !focus.is_none() && b.scene.focused() != focus { b.scene.input_with(mut b.stage, .Focus { id: focus }, paint_stage, queue); b.step() }
+}
+
+/// Lets time pass, a bit at a time, looking at the folder every two seconds as the window does.
+fn Bench.wait(mut b: Bench, ms: u64) needs { World } {
+    let end = b.now + ms * 1_000_000
+    while b.now < end {
+        let before = b.now
+        b.now = std.num.min(end, b.now + 50_000_000)
+        b.send(.Tick { now_ns: b.now })
+        let due: Vec<Msg> = []
+        let rest: Vec<Due> = []
+        for d in move std.mem.replace(mut b.later, []) { if d.at <= b.now { due.push(d.msg.clone()) } else { rest.push(move d) } }
+        b.later = move rest
+        for m in move due { b.give(move m) }
+        if before / 2_000_000_000 != b.now / 2_000_000_000 { b.give(.Look) }
+    }
+}
+
+fn Bench.key(mut b: Bench, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { World } { b.send(.Key { key, mods }) }
+fn Bench.cmd(mut b: Bench, c: u32) needs { World } { b.key(.Char { ch: c }, ui.Mods { cmd: true }) }
+
+/// Typing, one letter at a time.
+fn Bench.say(mut b: Bench, text: str) needs { World } {
+    let at: u64 = 0
+    while at < text.len() { let next = text.next_grapheme(at); b.send(.Commit { text: text[at..next].clone() }); at = next }
+}
+
+/// Runs a command the way people do without its shortcut.
+fn Bench.run(mut b: Bench, command: Command) needs { World } { b.give(.Run { command }) }
+
+fn Bench.click(mut b: Bench, x: f32, y: f32) needs { World } {
+    b.now += 600_000_000
+    b.send(.Tick { now_ns: b.now })
+    b.send(.Move { x, y })
+    b.send(.Down { x, y })
+    b.send(.Up { x, y })
+}
+
+/// Where a place in the page is in the window.
+fn Bench.at_text(b: Bench, i: u64, at: u64) -> (f32, f32) {
+    let a = b.stage.app
+    let (x, y, h) = a.page.caret(a.page.find(i) ?? 0, at)
+    (a.page_x() + x, STRIP + y - a.scroll + h / 2.0)
+}
+
+fn Bench.at_bullet(b: Bench, i: u64) -> (f32, f32) {
+    let a = b.stage.app
+    let r = a.page.rows[a.page.find(i) ?? 0]
+    (a.page_x() + r.x + 4.0, STRIP + r.y - a.scroll + r.top + r.line / 2.0)
+}
+
+/// Where a note or folder is in the sidebar.
+fn Bench.at_side(b: Bench, name: str, folder: bool) -> (f32, f32) {
+    let a = b.stage.app
+    let t = a.sidebar.tree(a.library, a.name, a.h)
+    let i = t.rows.find_index { r => r.name == name && r.folder == folder } ?? 99
+    (70.0, t.y_of(i) + ROW / 2.0)
+}
+
+fn Bench.drag(mut b: Bench, from: (f32, f32), to: (f32, f32)) needs { World } {
+    b.now += 600_000_000
+    b.send(.Tick { now_ns: b.now })
+    b.send(.Move { x: from.0, y: from.1 })
+    b.send(.Down { x: from.0, y: from.1 })
+    b.send(.Move { x: (from.0 + to.0) / 2.0, y: (from.1 + to.1) / 2.0 })
+    b.send(.Move { x: to.0, y: to.1 })
+    b.send(.Up { x: to.0, y: to.1 })
+}
+
+/// The rows as they're saved, which is the easiest way to say what should be there.
+fn Bench.rows(b: Bench) -> str { b.stage.app.outline.markdown() }
+fn Bench.here(b: Bench) -> str { b.stage.app.row().text.clone() }
+
+// The pretend disk
+
+fn put(name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$HOME/$name.md"
+    std.sys.Fs.make_dir_all(folder_of(file).to_owned())?
+    std.sys.Fs.write(file, std.bytes.of_str(text))?
+}
+
+fn says(name: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text("$HOME/$name.md")).ok() ?? "(nothing)" }
+
+/// Every file there is with what it says.
+fn all_files(folder: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(if folder.len() == 0 { "/" } else { folder.clone() })? {
+        let path = "$folder/${e.name}"
+        if e.kind is .Dir { all_files(path, mut out)? } else { out.push((path.clone(), (try std.sys.Fs.read_text(path)).ok() ?? "")) }
+    }
+}
+
+// What's always true
+
+/// Where the caret is and what it's in. If a key changes any of it, you have to be able to see it.
+fn Bench.place(b: Bench) -> str {
+    let o = b.stage.app.outline
+    "${b.stage.app.name} ${o.rev} ${o.at} ${o.caret} ${o.from} ${b.stage.app.field.selection.anchor}"
+}
+
+/// The first thing that's wrong with the app right now, or nothing.
+fn Bench.wrong(b: Bench, typed: bool) -> str {
+    let a = b.stage.app
+    let o = a.outline
+    if o.at >= o.rows.len() { return "the current row is there" }
+    for r in o.rows { if r.text.contains("\n") { return "a row is one line" } }
+    // The field shows a tab as a space.
+    if a.field.value != std.text.replace(o.rows[o.at].text, "\t", " ") { return "the text field and the outline agree: ${a.field.value} / ${o.rows[o.at].text}" }
+    if !o.selecting() && a.field.selection.caret != o.caret { return "the carets agree: ${a.field.selection.caret} / ${o.caret}" }
+    // The sidebar's menu has the keyboard while it's open.
+    if a.palette is .None && a.sidebar.menu is .None && b.scene.focused() != field_id() { return "the keyboard is in the page" }
+    // Pressing one of its rows can hold it until the button comes up.
+    if a.palette is .Some(_) && !b.held && b.scene.focused() != palette_box(box_scope()) { return "the keyboard is in the palette" }
+    let again = a.clone()
+    again.lay_out()
+    if again.page.rows.len() != a.page.rows.len() || again.page.height != a.page.height || again.page.count != a.page.count { return "the page is up to date" }
+    for k in 0..a.page.rows.len() {
+        let p = a.page.rows[k]
+        let q = again.page.rows[k]
+        if p.i != q.i || p.y != q.y || p.h != q.h || p.left != q.left || p.flow.runs.len() != q.flow.runs.len() { return "the page is up to date, row $k" }
+    }
+    if a.mentions.len() != a.page.count { return "every link from another note is on the page" }
+    if a.scroll < 0.0 || a.scroll > std.num.max(0.0, a.page.height - a.view_h()) { return "it's scrolled to somewhere on the page" }
+    if a.page.find(o.at) is .None { return "the current row is on the page" }
+    if typed && a.palette is .None && a.hold is .Nothing && !a.sees_caret() { return "you can see the caret" }
+    let listed: u64 = 0
+    for item in a.library.tree([], a.name) { if !item.folder && item.name == a.name { listed += 1 } }
+    if listed != 1 { return "the open note is in the sidebar once, not $listed times: ${a.name}" }
+    ""
+}
+
+/// Words nobody else writes, to follow what happens to them.
+struct Words { made: u64 = 0, gone: Vec<str> = [], alive: Vec<str> = [] }
+
+fn Words.new(mut w: Words, who: str) -> str { w.made += 1; "$who${w.made}z" }
+
+/// Someone who had `before` in front of them made it into `after`, so what they left out may go.
+fn Words.changed(mut w: Words, before: str, after: str) {
+    let kept: Vec<str> = []
+    for word in w.alive { if before.contains(word) && !after.contains(word) { w.gone.push(word.clone()) } else { kept.push(word.clone()) } }
+    w.alive = move kept
+}
+
+fn Bench.on_screen(b: Bench) -> str {
+    let out = b.stage.app.field.value.clone()
+    for r in b.stage.app.outline.rows { out.push("\n"); out.push(r.text) }
+    out
+}
+
+/// A word that isn't on screen, in a note or in the Trash, though nobody took it out.
+fn Bench.lost(b: Bench, w: Words) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<(str, str)> = []
+    all_files("", mut files)?
+    let all = b.on_screen()
+    for f in files { all.push("\n"); all.push(f.1) }
+    for word in w.alive { if !all.contains(word) { return "nothing is lost: $word, while ${b.stage.app.name} is open" } }
+    ""
+}
+
+const SOME_NAMES: [str; 7] = ["Plan", "Ideas", "Work/Plan", "Work/Old/Ideas", "Café", "Ideas (my copy)", "Plan (my copy)"]
+const SOME_FOLDERS: [str; 3] = ["Work", "Work/Old", "Home"]
+const SOME_TEXT: [str; 24] = [
+    " ", "a", "é", "👩‍👩‍👧 ", "日本語", "[[", "[[Plan]]", "[[Plan|the plan]] ", "]]", "#tag ", "![](", "![](a.png)", "- ", "1. ", "[] ", "**", "`", "```", "---", "> "
+    "# ", "https://a.b/c ", "e\u{301}", "a rather long bit of text that goes on for long enough to need a second line in most windows, and then some "
+]
+
+fn pick_of(mut random: std.Tape, list: [str]) -> str { list[random.pick(list.len)].clone() }
+
+fn some_mods(mut random: std.Tape) -> ui.Mods {
+    if random.pick(2) == 0 { return ui.Mods {} }
+    ui.Mods { cmd: random.pick(2) == 0, shift: random.pick(2) == 0, opt: random.pick(3) == 0, ctrl: random.pick(6) == 0 }
+}
+
+fn some_key(mut random: std.Tape) -> ui.KeyIn {
+    let keys: [ui.KeyIn; 18] = [.Enter, .Enter, .Tab, .Escape, .Backspace, .Backspace, .Delete, .Home, .End, .PageUp, .PageDown, .Left, .Right, .Up, .Down, .Up, .Down, .Space]
+    keys[random.pick(18)]
+}
+
+/// Another app makes, changes, renames or removes a note.
+fn other_app(mut w: Words, mut random: std.Tape) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<(str, str)> = []
+    all_files(HOME, mut files)?
+    files.retain { f => f.0.ends_with(".md") }
+    if files.len() == 0 || random.pick(4) == 0 {
+        let name = pick_of(mut random, SOME_NAMES)
+        if std.sys.Fs.exists("$HOME/$name.md")? { return }
+        let word = w.new("t")
+        put(name, "- $word\n- [[Plan]] and [[Ideas#$word]]\n\t- more\n")?
+        w.alive.push(word)
+        return
+    }
+    let (path, text) = files[random.pick(files.len())].clone()
+    match random.pick(8) {
+        0 => { w.changed(text, ""); std.sys.Fs.remove(path)? }
+        1 => {
+            let to = "$HOME/${pick_of(mut random, SOME_NAMES)}.md"
+            if std.sys.Fs.exists(to)? { return }
+            std.sys.Fs.make_dir_all(folder_of(to).to_owned())?
+            std.sys.Fs.rename(path, to)?
+        }
+        2 => { w.changed(text, ""); std.sys.Fs.write(path, std.bytes.of_str(""))? }
+        _ => {
+            // It leaves a line out now and then.
+            let word = w.new("t")
+            let new = ""
+            for line in split_lines(text) { if random.pick(6) > 0 { new.push(line); new.push("\n") } }
+            new.push(if random.pick(2) == 0 { "- $word\r\n" } else { "$word [[Plan]]\n" })
+            w.changed(text, new)
+            w.alive.push(word)
+            std.sys.Fs.write(path, std.bytes.of_str(new))?
+        }
+    }
+}
+
+/// One thing someone could do, in words for when it goes wrong, and whether it was with the keyboard.
+fn Bench.anything(mut b: Bench, mut w: Words, mut random: std.Tape) -> (str, bool) needs { World } fails { std.sys.IoError } {
+    let a = b.stage.app
+    let (x, y) = (random.pick(a.w.to_u64()).to_f32(), random.pick(a.h.to_u64()).to_f32())
+    match random.pick(24) {
+        0 | 1 | 2 | 3 | 4 => { let (key, mods) = (some_key(mut random), some_mods(mut random)); b.key(key, mods); ("key $key $mods", true) }
+        5 | 6 => {
+            let letters = "acxvvzzzkpndr[]\\o.,bie870shm"
+            let ch = letters.byte(random.pick(letters.len())).to_u32()
+            let mods = ui.Mods { cmd: random.pick(8) > 0, shift: random.pick(3) == 0, ctrl: random.pick(8) == 0 }
+            b.key(.Char { ch }, mods)
+            ("letter ${std.text.from_scalar(ch)} $mods", true)
+        }
+        7 | 8 | 9 | 10 => {
+            let open = b.stage.app.palette is .Some(_)
+            let ready = !open && b.stage.app.sidebar.menu is .None && !b.stage.app.outline.selecting()
+            let word = w.new("p")
+            let text = if open { pick_of(mut random, SOME_NAMES) } else { "$word${pick_of(mut random, SOME_TEXT)}" }
+            b.send(.Commit { text: text.clone() })
+            if ready { if !b.on_screen().contains(word) { return ("WRONG typing $text shows", true) }; w.alive.push(word) }
+            ("type $text", true)
+        }
+        11 => { let text = pick_of(mut random, SOME_TEXT); b.send(.Commit { text: text.clone() }); ("type $text", true) }
+        12 => {
+            let text = ["´", "に", "にほん", ""][random.pick(4)].clone()
+            let end = text.len().to_u32()
+            b.send(.Preedit { text: text.clone(), cursor_start: end, cursor_end: end })
+            if random.pick(2) == 0 { b.send(.Commit { text: "日本", composed: true }) }
+            ("compose $text", true)
+        }
+        13 => { b.click(x, y); ("click $x $y", false) }
+        14 => {
+            let mods = ui.Mods { shift: random.pick(2) == 0, cmd: random.pick(3) == 0 }
+            if b.stage.app.palette is .Some(_) { return ("nothing", false) }
+            b.give(.Down { x, y, mods, ns: b.now })
+            b.give(.Up)
+            ("click $mods $x $y", false)
+        }
+        15 => {
+            let to = (random.pick(a.w.to_u64()).to_f32(), random.pick(a.h.to_u64()).to_f32())
+            b.drag((x, y), to)
+            ("drag $x $y to ${to.0} ${to.1}", false)
+        }
+        16 => {
+            // Down, up or moving on their own, so that anything can happen while the mouse is held.
+            match random.pick(5) { 0 | 1 => b.send(.Down { x, y }), 2 => b.send(.Move { x, y }), 3 => b.send(.Cancel), _ => b.send(.Up { x, y }) }
+            ("mouse $x $y", false)
+        }
+        17 => { let dy = random.pick(900).to_f32() - 450.0; b.send(.Wheel { x, y, dy }); ("wheel $dy", false) }
+        18 => {
+            let word = w.new("p")
+            let ready = b.stage.app.palette is .None
+            let text = ["$word\n", "$word", "- $word\n  - [ ] b\n- c\n", "$word\r\n\r\nb", "https://a.b/$word", "  \n", "$word\ra\tb"][random.pick(7)].clone()
+            if !ready { return ("nothing", false) }
+            b.give(.Paste { text: text.clone() })
+            if text.contains(word) { if !b.on_screen().contains(word) { return ("WRONG pasting $text shows", true) }; w.alive.push(word) }
+            ("paste $text", true)
+        }
+        19 => {
+            if b.stage.app.palette is .Some(_) { return ("nothing", false) }
+            if random.pick(2) == 0 { b.give(.PastePicture { png: [1, 2, 3] }) } else { b.give(.PasteFiles { paths: ["/else/cat (1).png", "/else/a [b].pdf"] }) }
+            ("paste a picture", true)
+        }
+        20 => { let c = COMMANDS[random.pick(COMMANDS.len)].0; b.run(c); ("command $c", true) }
+        21 => {
+            let (w1, h1) = (520.0 + random.pick(800).to_f32(), 360.0 + random.pick(600).to_f32())
+            b.scene.input_with(mut b.stage, .Resize { width: w1, height: h1 }, paint_stage, queue)
+            b.give(.Resize { w: w1, h: h1 })
+            ("resize $w1 $h1", false)
+        }
+        22 => { other_app(mut w, mut random)?; ("another app", false) }
+        _ => { let ms = random.pick(2500); b.wait(ms); ("wait $ms", false) }
+    }
+}
+
+test "whatever anyone does, everything stays in step and nothing they wrote is lost" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        let random = std.tape.fresh(seed)
+        std.sys.Fs.make_dir_all("/else")?
+        std.sys.Fs.write("/else/cat (1).png", [1, 2, 3])?
+        for f in SOME_FOLDERS { std.sys.Fs.make_dir_all("$HOME/$f")? }
+        let w = Words {}
+        for _ in 0..4u64 { other_app(mut w, mut random)? }
+        let b = Bench.open("Plan")?
+        let story = "seed $seed"
+        for _ in 0..60u64 {
+            let (before, name, place) = (b.on_screen(), b.stage.app.name.clone(), b.place())
+            let (what, typed) = b.anything(mut w, mut random)?
+            // Going to another note removes nothing. Anything else that goes was on screen, and
+            // whoever did it could see it.
+            if b.stage.app.name == name && !(what.starts_with("wait") || what.starts_with("another")) { w.changed(before, b.on_screen()) }
+            story.push("\n  $what")
+            let wrong = if what.starts_with("WRONG") { what.clone() } else { b.wrong(typed && b.place() != place) }
+            if wrong.len() == 0 { wrong = b.lost(w)? }
+            if wrong.len() > 0 { let _ = dbg("$story\nbroke: $wrong"); assert false }
+        }
+        b.wait(5000)
+        let wrong = b.lost(w)?
+        if wrong.len() > 0 { let _ = dbg("$story\nbroke: $wrong"); assert false }
+    }
+}
+
+// What people do
+
+test "writing a list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "")?
+        let b = Bench.open("Plan")?
+        b.say("Buy")
+        b.key(.Enter); b.key(.Tab)
+        b.say("milk")
+        b.key(.Enter)
+        b.say("eggs 🥚")
+        b.key(.Enter); b.key(.Enter)
+        b.say("[] Cook")
+        b.key(.Enter); b.key(.Enter)
+        b.say("Rest")
+        b.wait(400)
+        assert says("Plan") == "- Buy\n  - milk\n  - eggs 🥚\n- [ ] Cook\n- Rest\n"
+    }
+}
+
+test "a link to a new note makes one, and both know about each other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work/Plan", "")?
+        let b = Bench.open("Work/Plan")?
+        b.say("See [[Ada]]")
+        b.key(.Char { ch: 'o' }, ui.Mods { cmd: true })
+        assert b.stage.app.name == "Work/Ada" && says("Work/Plan") == "- See [[Ada]]\n" && says("Work/Ada") == "(nothing)"
+        b.say("Hi")
+        b.wait(400)
+        assert says("Work/Ada") == "- Hi\n" && b.stage.app.mentions.len() == 1 && b.stage.app.page.count == 1
+        b.cmd('[')
+        assert b.stage.app.name == "Work/Plan"
+        // And with the mouse.
+        b.key(.Enter)
+        let (x, y) = b.at_text(0, 8)
+        b.click(x, y)
+        assert b.stage.app.name == "Work/Ada" && b.here() == "Hi"
+    }
+}
+
+test "completing a link" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "")?
+        put("Priya", "- a\n")?
+        put("Pram", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.say("Ask [[prx")
+        assert b.stage.app.suggest is .None
+        // A slip of the finger doesn't end it.
+        b.key(.Backspace)
+        assert b.stage.app.suggest is .Some(_)
+        b.say("iy")
+        b.key(.Enter)
+        b.say(" now")
+        assert b.rows() == "- Ask [[Priya]] now\n"
+        b.key(.Enter)
+        b.say("[[")
+        b.key(.Down)
+        b.key(.Escape)
+        assert b.stage.app.suggest is .None && !b.stage.app.outline.selecting()
+        b.say("x")
+        assert b.rows() == "- Ask [[Priya]] now\n- [[x\n"
+    }
+}
+
+test "going back and forward keeps your place, and skips notes that are gone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        for n in ["A", "B", "C"] { put(n, "- one $n\n- two\n")? }
+        let b = Bench.open("A")?
+        b.key(.Down)
+        b.click(b.at_side("B", false).0, b.at_side("B", false).1)
+        b.click(b.at_side("C", false).0, b.at_side("C", false).1)
+        b.cmd('[')
+        assert b.stage.app.name == "B"
+        b.cmd('[')
+        assert b.stage.app.name == "A" && b.here() == "two" && b.stage.app.outline.caret == 3
+        std.sys.Fs.remove("$HOME/B.md")?
+        b.wait(2500)
+        b.cmd(']')
+        assert b.stage.app.name == "C"
+        b.cmd(']')
+        assert b.stage.app.name == "C"
+        b.cmd('[')
+        assert b.stage.app.name == "A"
+    }
+}
+
+test "renaming a note that others link to" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- [[Plan]] and [the plan](Plan.md)\n")?
+        let b = Bench.open("Plan")?
+        b.say(" b")
+        b.cmd('r')
+        b.send(.Commit { text: "Big plan" })
+        b.key(.Enter)
+        assert b.stage.app.name == "Big plan" && says("Plan") == "(nothing)" && says("Big plan") == "- a b\n"
+        assert says("Ideas") == "- [[Big plan]] and [the plan](Big%20plan.md)\n"
+        b.say("!")
+        b.wait(400)
+        assert says("Big plan") == "- a b!\n"
+    }
+}
+
+test "dragging a note into a folder in the sidebar" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- see [[Ideas]]\n")?
+        put("Ideas", "- a\n")?
+        put("Work/Ideas", "- b\n")?
+        let b = Bench.open("Plan")?
+        b.drag(b.at_side("Plan", false), b.at_side("Work", true))
+        assert b.stage.app.name == "Work/Plan" && says("Plan") == "(nothing)" && says("Work/Plan") == "- see [[/Ideas]]\n"
+        // Escape on the way changes nothing, not even what's selected.
+        let from = b.at_side("Ideas", false)
+        b.send(.Down { x: from.0, y: from.1 })
+        b.send(.Move { x: from.0, y: from.1 - 30.0 })
+        b.key(.Escape)
+        assert !b.stage.app.outline.selecting()
+        b.send(.Up { x: from.0, y: b.at_side("Work", true).1 })
+        assert says("Ideas") == "- a\n"
+    }
+}
+
+test "deleting a note and a folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Work/A", "- b\n")?
+        put("Work/B", "- c\n")?
+        let b = Bench.open("Plan")?
+        b.stage.app.open("Work/A")
+        b.give(.Look)
+        b.run(.Delete)
+        assert b.stage.app.name == "Plan" && says("Work/A") == "(nothing)" && std.sys.Fs.read_text("/trash/1")? == "- b\n"
+        b.stage.app.open("Work/B")
+        b.give(.Look)
+        b.say("!")
+        let (x, y) = b.at_side("Work", true)
+        b.send(.Move { x, y })
+        b.click(218.0, y)
+        assert b.stage.app.sidebar.menu is .Some(_)
+        b.key(.Up); b.key(.Enter)
+        assert b.stage.app.name == "Plan" && b.stage.app.library.folders.len() == 0 && std.sys.Fs.read_text("/trash/2/B.md")? == "- c!\n"
+        b.say("?")
+        b.cmd('[')
+        assert b.stage.app.name == "Plan" && b.rows() == "- a?\n"
+    }
+}
+
+test "today's note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.cmd('d')
+        b.say("Hi")
+        b.wait(400)
+        assert b.stage.app.name == "Journal/1970-01-01" && says("Journal/1970-01-01") == "- Hi\n"
+        b.cmd('d')
+        assert b.rows() == "- Hi\n" && b.stage.app.back == ["Plan"]
+    }
+}
+
+test "selecting rows with Shift, then moving, copying, pasting and deleting them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- b\n  - c\n- d\n- e\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Down)
+        b.key(.Down, ui.Mods { shift: true })
+        assert b.stage.app.outline.chosen() == (1, 3)
+        b.key(.Down, ui.Mods { shift: true })
+        assert b.stage.app.outline.chosen() == (1, 4)
+        b.key(.Down, ui.Mods { opt: true })
+        assert b.rows() == "- a\n- e\n- b\n  - c\n- d\n"
+        b.cmd('c')
+        assert b.clip == "- b\n  - c\n- d\n"
+        b.key(.Backspace)
+        assert b.rows() == "- a\n- e\n" && b.here() == "e"
+        b.cmd('v')
+        assert b.rows() == "- a\n- e\n- b\n  - c\n- d\n" && b.here() == "d"
+        b.cmd('z'); b.cmd('z'); b.cmd('z')
+        b.key(.Escape)
+        b.wait(400)
+        assert says("Plan") == "- a\n- b\n  - c\n- d\n- e\n"
+    }
+}
+
+test "selecting rows with the mouse" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- aaaa\n- bbbb\n- cccc\n")?
+        let b = Bench.open("Plan")?
+        b.drag(b.at_text(0, 2), b.at_text(1, 2))
+        assert b.stage.app.outline.chosen() == (0, 2) && b.stage.app.outline.selecting()
+        b.cmd('x')
+        assert b.rows() == "- cccc\n" && b.clip == "- aaaa\n- bbbb\n"
+        b.cmd('z')
+        // A click, and then one further down with Shift.
+        b.click(b.at_text(0, 1).0, b.at_text(0, 1).1)
+        let a = b.stage.app
+        let (x, y) = b.at_text(2, 1)
+        b.give(.Down { x: x - a.page_x(), y: y - STRIP, mods: ui.Mods { shift: true }, ns: b.now })
+        b.give(.Up)
+        assert b.stage.app.outline.chosen() == (0, 3) && b.stage.app.outline.selecting()
+        b.click(b.at_text(1, 2).0, b.at_text(1, 2).1)
+        assert !b.stage.app.outline.selecting() && b.here() == "bbbb" && b.stage.app.outline.caret == 2
+    }
+}
+
+test "dragging a bullet" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n  - b\n- c\n- d\n")?
+        let b = Bench.open("Plan")?
+        let to = b.at_bullet(3)
+        b.drag(b.at_bullet(0), (to.0, to.1 + 12.0))
+        b.wait(400)
+        assert says("Plan") == "- c\n- d\n- a\n  - b\n"
+        b.cmd('z')
+        b.wait(400)
+        assert says("Plan") == "- a\n  - b\n- c\n- d\n"
+        // Escape while it's in the air puts it back.
+        let from = b.at_bullet(2)
+        b.send(.Down { x: from.0, y: from.1 })
+        b.send(.Move { x: from.0, y: from.1 - 40.0 })
+        b.key(.Escape)
+        b.send(.Up { x: from.0, y: from.1 - 40.0 })
+        assert b.rows() == "- a\n  - b\n- c\n- d\n"
+    }
+}
+
+test "checking a box leaves the caret where it was" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- abc\n- [ ] b\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left)
+        let (x, y) = b.at_text(1, 0)
+        b.click(x - 14.0, y)
+        b.say("-")
+        b.wait(400)
+        assert says("Plan") == "- ab-c\n- [x] b\n"
+        b.click(x - 14.0, y)
+        b.key(.Enter, ui.Mods { cmd: true })
+        assert b.rows() == "- [ ] ab-c\n- [ ] b\n"
+    }
+}
+
+test "zooming in and out" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n  - b\n    - c\n- d\n")?
+        let b = Bench.open("Plan")?
+        b.click(b.at_bullet(1).0, b.at_bullet(1).1)
+        assert b.stage.app.page.rows.len() == 2 && b.stage.app.page.crumbs.len() == 2 && b.here() == "b"
+        b.key(.Enter)
+        b.say("new")
+        b.cmd(',')
+        assert b.here() == "b" && b.stage.app.outline.page() == .Some(0)
+        let a = b.stage.app
+        b.click(a.page_x() + a.page.crumbs[0].x + 5.0, STRIP + 48.0)
+        assert b.stage.app.outline.zoom is .None && b.stage.app.page.rows.len() == 5
+        b.wait(400)
+        assert says("Plan") == "- a\n  - b\n    - new\n    - c\n- d\n"
+    }
+}
+
+test "folding" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n  - b\n- c\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Down)
+        let (x, y) = b.at_bullet(0)
+        b.click(x - 14.0, y)
+        assert b.here() == "a" && b.stage.app.page.rows.len() == 2
+        b.wait(400)
+        assert says("Plan") == "- a\n  collapsed:: true\n  - b\n- c\n"
+        b.key(.Down)
+        assert b.here() == "c"
+        b.key(.Up)
+        b.key(.Down, ui.Mods { cmd: true })
+        b.wait(400)
+        assert says("Plan") == "- a\n  - b\n- c\n"
+    }
+}
+
+test "bold on selected text, and off again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- one two\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left, ui.Mods { opt: true, shift: true })
+        b.cmd('b')
+        assert b.rows() == "- one **two**\n" && b.stage.app.field.selected() == "two"
+        b.cmd('b')
+        assert b.rows() == "- one two\n" && b.stage.app.field.selected() == "two"
+    }
+}
+
+test "pasting an address over selected words, and words with spaces around them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- see this\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left, ui.Mods { opt: true, shift: true })
+        b.clip = "https://a.b/c\n"
+        b.cmd('v')
+        assert b.rows() == "- see [this](https://a.b/c)\n"
+        b.key(.Home)
+        b.clip = "please "
+        b.cmd('v')
+        assert b.rows() == "- please see [this](https://a.b/c)\n"
+    }
+}
+
+test "pasting a picture" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work/Plan", "- a\n")?
+        let b = Bench.open("Work/Plan")?
+        b.give(.PastePicture { png: [1, 2, 3] })
+        b.wait(400)
+        assert says("Work/Plan") == "- a\n- ![Plan 1](assets/Plan%201.png)\n" && std.sys.Fs.read("$HOME/Work/assets/Plan 1.png")? == [1, 2, 3]
+        b.key(.Enter)
+        b.say("after")
+        assert b.rows() == "- a\n- ![Plan 1](assets/Plan%201.png)\n- after\n"
+    }
+}
+
+test "searching for words lands on their row, even one that's folded away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- x\n  collapsed:: true\n  - y\n\n  - the needle is here\n- z\n")?
+        let b = Bench.open("Plan")?
+        b.cmd('k')
+        b.send(.Commit { text: "needle" })
+        b.key(.Enter)
+        assert b.stage.app.name == "Ideas" && b.here() == "the needle is here" && b.stage.app.palette is .None
+        b.say("!")
+        assert b.here() == "the needle is here!"
+    }
+}
+
+test "clicking a tag looks for it, and Escape comes back to the same place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- abc\n- see #tag\n")?
+        put("Ideas", "- #tag here\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left)
+        b.click(b.at_text(1, 6).0, b.at_text(1, 6).1)
+        assert b.stage.app.palette is .Some(p) && p.field.value == "#tag" && p.list.len() == 2
+        b.key(.Escape)
+        b.say("-")
+        assert b.rows() == "- ab-c\n- see #tag\n"
+    }
+}
+
+test "two apps changing the same note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- abc\n- d\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left)
+        // Only the other one changed it. The caret stays where it was.
+        put("Plan", "- abc\n- d\n- e\n")?
+        b.wait(2500)
+        b.say("-")
+        assert b.rows() == "- ab-c\n- d\n- e\n"
+        // Zoomed in, it stays that way, even if the row with the caret changed.
+        b.run(.ZoomIn)
+        b.key(.Enter)
+        b.say("x")
+        b.wait(400)
+        put("Plan", "- ab-c\n  - y\n- d\n- e\n")?
+        b.wait(2500)
+        assert b.here() == "y" && b.stage.app.outline.page() == .Some(0) && b.wrong(true) == ""
+        b.run(.ZoomOut)
+        b.say("!")
+        // Both did.
+        put("Plan", "- theirs\n")?
+        b.wait(400)
+        assert b.rows() == "- theirs\n" && says("Plan") == "- theirs\n" && says("Plan (my copy)") == "- ab-c!\n  - y\n- d\n- e\n"
+        assert b.stage.app.problem.len() > 0
+    }
+}
+
+test "dragging past the ends of the text selects all the way" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- one two three\n")?
+        let b = Bench.open("Plan")?
+        let from = b.at_text(0, 7)
+        b.drag(from, (from.0 - 20.0, from.1 + 300.0))
+        assert b.stage.app.field.selected() == " three"
+        b.drag(from, (from.0 + 20.0, 50.0))
+        assert b.stage.app.field.selected() == "one two"
+    }
+}
+
+test "double-clicking selects a word, and three clicks select the row" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- one two three\n")?
+        let b = Bench.open("Plan")?
+        let (x, y) = b.at_text(1, 5)
+        b.click(x, y)
+        for want in ["two", "one two three"] {
+            b.now += 100_000_000
+            b.send(.Tick { now_ns: b.now })
+            b.send(.Down { x, y })
+            b.send(.Up { x, y })
+            assert b.stage.app.field.selected() == want
+        }
+    }
+}
+
+// Things that went wrong once
+
+test "a click on an empty part of the sidebar leaves the keyboard in the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.click(80.0, 600.0)
+        b.say("b")
+        assert b.rows() == "- ab\n"
+    }
+}
+
+test "links from other notes that come and go while you watch can be clicked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- [[Plan]] one\n- [[Plan]] two\n")?
+        let b = Bench.open("Plan")?
+        let (x, y) = (b.stage.app.page_x() + b.stage.app.page.left + 20.0, STRIP + b.stage.app.page.mentions + MENTIONS + MENTION + 10.0)
+        put("Ideas", "- [[Plan]] one, and that's all\n")?
+        b.wait(2500)
+        b.click(x, y)
+        assert b.stage.app.name == "Plan"
+        put("Ideas", "- [[Plan]] one\n- two\n- [[Plan]] three\n")?
+        b.wait(2500)
+        b.click(x, y)
+        assert b.stage.app.name == "Ideas" && b.here() == "[[Plan]] three"
+    }
+}
+
+test "a link can be typed away while the mouse is on it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- see [[Ideas]]\n- b\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Down)
+        let (x, y) = b.at_text(0, 8)
+        b.send(.Move { x, y })
+        assert b.stage.app.hover is .Link { .. }
+        b.key(.Up)
+        b.key(.End)
+        b.key(.Backspace, ui.Mods { cmd: true })
+        assert b.rows() == "- \n- b\n" && b.stage.app.hover is .Text { .. }
+    }
+}
+
+test "a bullet can go away while the mouse holds it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- b\n- c\n")?
+        let b = Bench.open("Plan")?
+        let (x, y) = b.at_bullet(2)
+        b.send(.Down { x, y })
+        put("Plan", "- a\n")?
+        b.give(.Look)
+        b.send(.Up { x, y })
+        assert b.rows() == "- a\n" && b.stage.app.outline.zoom is .None
+        // And while it's being carried.
+        put("Plan", "- a\n- b\n- c\n")?
+        b.give(.Look)
+        b.send(.Down { x, y })
+        b.send(.Move { x, y: y - 30.0 })
+        assert b.stage.app.hold is .Carry
+        b.key(.Char { ch: '.' }, ui.Mods { cmd: true })
+        b.send(.Move { x, y: y - 40.0 })
+        b.send(.Up { x, y: y - 40.0 })
+        assert b.rows() == "- a\n- b\n- c\n"
+    }
+}
+
+test "a row with an odd line break in it can be edited, and is left alone until it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\u{2028}b\tc\n- d\n")?
+        let b = Bench.open("Plan")?
+        b.wait(3000)
+        assert says("Plan") == "- a\u{2028}b\tc\n- d\n"
+        b.key(.Enter)
+        b.say("e")
+        b.wait(3000)
+        assert says("Plan") == "- a b c\n- e\n- d\n"
+    }
+}
+
+test "lines from any app become rows, whatever they end with" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        for text in ["b\nc\n", "b\r\nc\r\n", "b\rc"] {
+            put("Plan", "- a\n")?
+            let b = Bench.open("Plan")?
+            b.give(.Paste { text: text.clone() })
+            assert b.rows() == "- a\n- b\n- c\n"
+        }
+    }
+}
+
+test "the caret stays in sight when the window gets smaller, unless you've scrolled away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n")?
+        let b = Bench.open("Plan")?
+        for _ in 0..19u64 { b.key(.Down) }
+        b.give(.Resize { w: 600.0, h: 400.0 })
+        assert b.stage.app.sees_caret()
+        b.give(.Wheel { dy: -5000.0 })
+        b.give(.Resize { w: 600.0, h: 380.0 })
+        assert b.stage.app.scroll == 0.0
+    }
+}
+
+test "a copy or a new name never lands on a note another app only just made" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- [[Plan]]\n")?
+        let b = Bench.open("Plan")?
+        b.say(" mine")
+        put("Plan", "- theirs\n")?
+        put("Plan (my copy)", "- there already\n")?
+        b.wait(400)
+        assert says("Plan") == "- theirs\n" && says("Plan (my copy)") == "- there already\n" && says("Plan (my copy) 2") == "- a mine\n"
+        put("Goal", "- new\n")?
+        b.give(.Box { msg: .Close })
+        b.stage.app.rename("Plan", "Goal", false)
+        assert says("Goal") == "- new\n" && says("Plan") == "- theirs\n" && b.stage.app.problem.len() > 0
+        // A file that isn't text isn't in the sidebar, but it's still someone's.
+        std.sys.Fs.write("$HOME/Odd.md", [255, 254, 0])?
+        b.wait(2500)
+        b.stage.app.rename("Plan", "Odd", false)
+        assert std.sys.Fs.read("$HOME/Odd.md")? == [255, 254, 0] && says("Plan") == "- theirs\n"
+        b.stage.app.rename("Plan", "plan", false)
+        assert says("plan") == "- theirs\n" && b.stage.app.name == "plan" && says("Ideas") == "- [[Plan]]\n"
+    }
+}
+
+test "a note that another app empties is empty here too" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- b\n")?
+        let b = Bench.open("Plan")?
+        put("Plan", "")?
+        b.wait(2500)
+        assert b.here() == "" && b.stage.app.outline.rows.len() == 1
+        b.say("c")
+        b.wait(400)
+        assert says("Plan") == "- c\n"
+        b.run(.Undo)
+        b.run(.Undo)
+        assert b.rows() == "- a\n- b\n"
+    }
+}
+
+test "a note moves into a folder with its own name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work", "- a\n")?
+        put("Work/Plan", "- b\n")?
+        let b = Bench.open("Work")?
+        b.drag(b.at_side("Work", false), b.at_side("Work", true))
+        assert b.stage.app.name == "Work/Work" && says("Work/Work") == "- a\n" && b.stage.app.library.folders == ["Work"]
+        assert b.wrong(false) == ""
+    }
+}
+
+test "the page scrolls back when what's below goes away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let links = ""
+        for _ in 0..30u64 { links.push("- [[Plan]]\n") }
+        put("Ideas", links)?
+        let b = Bench.open("Plan")?
+        b.give(.Wheel { dy: 5000.0 })
+        assert b.stage.app.scroll > 0.0
+        put("Ideas", "- nothing\n")?
+        b.wait(2500)
+        assert b.stage.app.scroll == 0.0
+    }
+}
+
+test "renaming another note leaves a new one that has no file yet alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.stage.app.open("Home/New")
+        b.stage.app.rename("Plan", "Goal", false)
+        b.give(.Look)
+        assert b.wrong(false) == "" && b.stage.app.library.find("Home/New") is .None
+        // Another app deletes the note while you read it. What it said stays until you leave.
+        b.stage.app.open("Goal")
+        b.give(.Look)
+        std.sys.Fs.remove("$HOME/Goal.md")?
+        b.wait(2500)
+        put("Ideas", "- c\n")?
+        b.wait(2500)
+        b.stage.app.rename("Ideas", "Ideas 2", false)
+        assert b.here() == "a"
+    }
+}
+
+test "what couldn't be saved is still there after leaving the note, and is saved as soon as it can be" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work/Plan", "- a\n")?
+        put("Ideas", "- b\n")?
+        let b = Bench.open("Work/Plan")?
+        // A file sits where the folder was, so nothing can be saved in it.
+        std.sys.Fs.remove_tree("$HOME/Work")?
+        std.sys.Fs.write("$HOME/Work", [1])?
+        b.say(" kept")
+        b.wait(400)
+        assert b.stage.app.problem.len() > 0
+        b.stage.app.open("Ideas")
+        b.give(.Look)
+        b.stage.app.open("Work/Plan")
+        assert b.here() == "a kept"
+        b.stage.app.open("Ideas")
+        b.wait(20000)
+        assert b.stage.app.problem.len() > 0
+        std.sys.Fs.remove("$HOME/Work")?
+        put("Work/Plan", "- theirs\n")?
+        b.wait(2500)
+        assert says("Work/Plan") == "- theirs\n" && says("Work/Plan (my copy)") == "- a kept\n" && says("Ideas") == "- b\n"
+        b.wait(20000)
+        assert b.stage.app.problem == ""
+    }
+}
+
+test "a message stays long enough to read, and then goes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.say("b")
+        put("Plan", "- theirs\n")?
+        b.wait(400)
+        assert b.stage.app.problem.contains("Plan (my copy)")
+        b.say("c")
+        b.wait(3000)
+        assert b.stage.app.problem.contains("Plan (my copy)") && says("Plan") == "- theirsc\n"
+        b.wait(10000)
+        assert b.stage.app.problem == ""
+    }
+}
+
+test "after pasting several lines you can go on typing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.clip = "- b\n  - c\n"
+        b.cmd('v')
+        b.say("!")
+        assert b.rows() == "- a\n- b\n  - c!\n"
+        // With rows selected, what's pasted is selected too.
+        b.key(.Escape)
+        b.cmd('v')
+        assert b.stage.app.outline.chosen() == (3, 5) && b.stage.app.outline.selecting()
+    }
+}
+
+test "Page Down and Page Up look further without moving the caret" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        let text = ""
+        for i in 0..200u64 { text.push("- row $i\n") }
+        put("Plan", text)?
+        let b = Bench.open("Plan")?
+        b.key(.PageDown)
+        let once = b.stage.app.scroll
+        assert once > 500.0 && once < b.stage.app.view_h() && b.here() == "row 0"
+        b.key(.PageDown)
+        b.key(.PageUp)
+        assert b.stage.app.scroll == once
+        b.say("!")
+        assert b.stage.app.scroll == 0.0 && b.here() == "row 0!"
+    }
+}
