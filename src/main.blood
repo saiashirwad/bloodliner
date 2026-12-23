@@ -19,6 +19,7 @@ fn run() -> u8 needs { ui.WindowHost, World, FileChanges, FileDrops, std.sys.Env
     try {
         if args.len() == 0 && !std.sys.Fs.exists(root)? { write_welcome(root)? }
         app.open_library(root, note)?
+        if args.len() == 0 && last.len() > 2 { app.fold_folders(last.slice(2, last.len())) }
     } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Can't open $root: ${why(kind)}"); return 1 } }
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
@@ -74,7 +75,8 @@ fn absolute(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.resolve(pat
 
 fn remember(file: str, a: App) needs { std.sys.Fs } {
     let folder = file[0..file.len() - "/last".len()].clone()
-    let text = std.bytes.of_str("${a.library.root}\n${a.name}\n")
+    // The last line is empty if nothing's folded, so that counts as a choice too.
+    let text = std.bytes.of_str("${a.library.root}\n${a.name}\n${std.text.join(a.sidebar.folded, "\n")}\n")
     // It only saves you a click next time, so it isn't worth bothering you if it fails.
     let _ = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(file, text.view_of())?; true } catch { std.sys.IoError { .. } => false }
 }

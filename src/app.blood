@@ -153,6 +153,7 @@ pub fn App.open_library(mut a: App, root: str, name: str) needs { World } fails 
     a.forward.clear()
     a.recent.clear()
     a.name = ""
+    a.sidebar.folded = if a.library.folders.len() > MANY_FOLDERS { a.library.folders.clone() } else { [] }
     let first = if a.library.find(name) is .Some(_) { name.clone() } else if a.library.notes.len() > 0 { a.library.notes[0].name.clone() } else { "Untitled" }
     a.show(first)
 }

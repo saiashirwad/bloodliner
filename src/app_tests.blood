@@ -1348,3 +1348,15 @@ test "the keys that open the palette close it" {
         assert b.stage.app.palette is .None && b.scene.focused() == field_id()
     }
 }
+
+test "with a lot of folders, only the way to the open note is unfolded" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        for i in 0..100u64 { put("Folder $i/Inside/Note", "- a\n")? }
+        let b = Bench.open("Folder 7/Inside/Note")?
+        let open: Vec<str> = [r.name.clone() for r in b.stage.app.sidebar.rows if r.folder && !r.folded]
+        assert open == ["Folder 7", "Folder 7/Inside"]
+        // What you folded last time counts for more.
+        b.stage.app.fold_folders(["Folder 7", "Folder 8", "Gone"])
+        assert b.stage.app.sidebar.folded == ["Folder 8"]
+    }
+}
