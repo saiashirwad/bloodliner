@@ -1090,6 +1090,20 @@ test "a note another app only just made opens, folder and all" {
     }
 }
 
+test "moving a row with the keyboard while the mouse holds a bullet keeps it in sight" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        let text = ""
+        for i in 0..60u64 { text.push("- row $i\n") }
+        put("Plan", text)?
+        let b = Bench.open("Plan")?
+        b.give(.Wheel { dy: 5000.0 })
+        let (x, y) = b.at_bullet(50)
+        b.send(.Down { x, y })
+        b.key(.Down, ui.Mods { opt: true })
+        assert b.stage.app.sees_caret() && b.stage.app.hold is .Nothing
+    }
+}
+
 test "a message stays long enough to read, and then goes" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?

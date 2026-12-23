@@ -1008,7 +1008,13 @@ fn App.release(mut a: App) needs { World } {
 }
 
 /// The rows have changed, so whatever the mouse was about to click or drop may not be there any more.
-fn App.let_go(mut a: App) { if a.hold is .Press | .Carry { a.hold = .Nothing; a.landing = .None } }
+fn App.let_go(mut a: App) {
+    if !(a.hold is .Press | .Carry) { return }
+    a.hold = .Nothing
+    a.landing = .None
+    // The page doesn't scroll to the caret while the mouse is down, so that's still to do.
+    a.follow()
+}
 
 fn App.look_under(mut a: App) { a.hover = if a.x < 0.0 { .Nothing } else { a.page.hit(a.outline, a.x, a.y + a.scroll) } }
 
