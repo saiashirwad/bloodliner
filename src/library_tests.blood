@@ -305,3 +305,17 @@ test "only Markdown files are notes, and notes don't fold" {
         assert ["${i.name} ${i.depth} ${i.folder} ${i.folded}" for i in l.tree([], "")] == ["Folder.md 0 true false", "Folder.md/A 1 false false", "C 0 false false"]
     }
 }
+
+test "a huge folder is only read up to the limit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/n/F")?
+        for name in ["A", "B", "F/C", "F/D"] { write_file("/n/$name.md", "")? }
+        for most in 0..9u64 {
+            let names: Vec<str> = []
+            let folders: Vec<str> = []
+            let left = most
+            walk("/n", "", 0, mut names, mut folders, mut left)?
+            assert names.len() + folders.len() == std.num.min(most, 5)
+        }
+    }
+}

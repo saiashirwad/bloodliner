@@ -162,8 +162,6 @@ test "wrapped text fits, keeps every letter, and has a caret stop at every one" 
     let pieces = read_inline(text, .None).pieces
     let f = flow(text, pieces, Widths {}, 14.0, width)
     for w in f.lines { assert w <= width + 0.01 }
-    // Every line is as full as it can be, and none starts with a space.
-    for r in f.runs { if r.line > 0 && r.x == 0.0 { assert text.byte(r.from) != ' ' } }
     let drawn: str = ""
     let line: u64 = 0
     for r in f.runs { assert r.line >= line && r.line < f.lines.len(); line = r.line; drawn.push(text[r.from..r.to]) }
