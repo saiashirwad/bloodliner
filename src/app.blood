@@ -392,6 +392,7 @@ fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
     // This note may have linked to it.
     let text = a.seen()
     if a.library.find(a.name) is .Some(_) && text != write_note(a.outline.rows, a.format) { a.take(text) }
+    a.measure_pictures()
     a.find_mentions()
 }
 
