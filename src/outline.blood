@@ -152,13 +152,20 @@ fn Outline.bounds(o: Outline) -> (u64, u64) {
 
 // Moving the caret
 
-/// Edits row `i`. `caret` can be any offset: it snaps back to the start of a character.
+/// Edits row `i`. `caret` can be any offset: it snaps back to the start of a letter.
 pub fn Outline.go(mut o: Outline, i: u64, caret: u64) {
     o.at = i
     o.from = .None
-    let text = o.rows[i].text
-    o.caret = text.floor_char_boundary(std.num.min(caret, text.len()))
+    o.caret = letter_at(o.rows[i].text, caret)
     o.typing = false
+}
+
+/// Where the letter at byte `at` starts. One letter can be many characters, as in 👩🏽‍💻.
+fn letter_at(text: str, at: u64) -> u64 {
+    let k = text.floor_char_boundary(std.num.min(at, text.len()))
+    if k == 0 || k == text.len() { return k }
+    let start = text.prev_grapheme(k)
+    if text.next_grapheme(start) > k { start } else { k }
 }
 
 fn Outline.go_end(mut o: Outline, i: u64) { let end = o.rows[i].text.len(); o.go(i, end) }

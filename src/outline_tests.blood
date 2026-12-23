@@ -5,3 +5,8 @@ test "only rows with a box can be checked" {
     o.check(0)
     assert o.markdown() == "words\n"
 }
+
+test "the caret never lands inside an emoji" {
+    let o = Outline.from_markdown("- abcdef\n- 👩🏽‍💻\n- e\u{301}\n")
+    for caret in 0..7u64 { o.go(0, caret); o.down(); assert o.caret == 0; o.go(2, caret); assert o.caret == 0 || o.caret == 3 }
+}
