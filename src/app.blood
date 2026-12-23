@@ -536,7 +536,9 @@ fn App.press(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { World } {
     let aim = a.aim
     a.aim = .None
     if Command.from_key(key, mods) is .Some(command) { a.run(command); return }
-    if a.press_anywhere(key, mods) { a.sync() }
+    // What's selected stays selected, because that's what gets pasted over.
+    if key is .Char(ch) && ch == 'v' && mods.cmd { a.errand = .Some(.Paste); return }
+    if a.press_anywhere(key, mods) { if key is .Tab | .Up | .Down { a.sync_marks() } else { a.sync() } }
     else if a.outline.selecting() { a.press_rows(key, mods); a.sync() }
     else if (key is .Up | .Down) && !mods.cmd && !mods.opt { a.press_line(key is .Down, mods.shift, aim) }
     else { a.press_row(key, mods) }
@@ -554,7 +556,6 @@ fn App.press_anywhere(mut a: App, key: ui.KeyIn, mods: ui.Mods) -> bool {
         .Up if mods.cmd => a.outline.fold(true)
         .Down if mods.cmd => a.outline.fold(false)
         .Backspace if mods.cmd && mods.shift => a.outline.delete()
-        .Char(ch) if mods.cmd && ch == 'v' => a.errand = .Some(.Paste)
         _ => return false
     }
     true
@@ -713,7 +714,7 @@ fn App.paste(mut a: App, from: str) {
     let line = text.trim()
     // An address pasted over some words turns them into a link.
     let address = !line.contains(" ") && (line.starts_with("https://") || line.starts_with("http://"))
-    if address && !sel.empty() { let _ = a.field.paste("[${a.field.selected()}]($line)") } else { let _ = a.field.paste(text.trim_end()) }
+    if address && !sel.empty() { let _ = a.field.paste("[${a.field.selected()}]($line)") } else { let _ = a.field.paste(if text.contains("\n") { line } else { text }) }
     a.take_text(was, true)
     a.follow()
 }
