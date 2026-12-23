@@ -196,11 +196,18 @@ pub fn App.look(mut a: App) needs { World } {
         let ours = if a.outline.rev == a.saved { a.seen() } else { write_note(a.outline.rows, a.format) }
         a.settle(move ours)
     }
-    let mine = a.name.clone()
-    let changed = try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
-    if changed { a.mentions = a.library.mentions(a.name) }
+    if a.scan() { a.find_mentions() }
     a.measure_pictures()
 }
+
+/// Reads the folder again, all but the open note, and answers whether anything in it changed.
+fn App.scan(mut a: App) -> bool needs { World } {
+    let mine = a.name.clone()
+    try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
+}
+
+/// Looks up what links here again, and makes room for it on the page.
+fn App.find_mentions(mut a: App) { a.mentions = a.library.mentions(a.name); a.lay_out() }
 
 /// Brings our version of the note, the one we last saw and the one in the file together. See
 /// `sync.blood` for why nothing gets lost.
@@ -251,6 +258,7 @@ fn App.take(mut a: App, text: str) needs { World } {
     a.saved = a.outline.rev
     let name = a.name.clone()
     a.library.note_seen(name, text)
+    a.let_go()
     a.sync()
 }
 
@@ -290,7 +298,7 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
     forget(mut a.forward, name, folder)
     forget(mut a.recent, name, folder)
     a.shelf.retain { s => s.name != name && !(folder && is_in(s.name, name)) }
-    if a.name != name && !(folder && is_in(a.name, name)) { a.mentions = a.library.mentions(a.name); return }
+    if a.name != name && !(folder && is_in(a.name, name)) { a.find_mentions(); return }
     let next = if a.recent.len() > 0 { a.recent[a.recent.len() - 1].clone() } else if a.library.notes.len() > 0 { a.library.notes[0].name.clone() } else { "Untitled" }
     // It's gone, so there's nothing to keep of it.
     a.name = ""
@@ -302,11 +310,12 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
 
 pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
     let rev = a.outline.rev
+    let zoom = a.outline.zoom
     let name = a.name.clone()
     match move msg {
         .Move { x, y } => { a.move_to(x, y, mut cmds); return }
         .Leave => { a.x = -1.0; a.y = -1.0; a.hover = .Nothing; return }
-        .Wheel(dy) => { a.scroll_by(dy); a.look_under(); return }
+        .Wheel(dy) => { a.scroll_by(dy); return }
         .Glide => { a.glide(mut cmds); return }
         .Save => { a.waiting -= std.num.min(a.waiting, 1); if a.waiting == 0 { a.save() }; return }
         .Key { key, mods } => a.press(key, mods)
@@ -341,6 +350,7 @@ pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
         .Resize { w, h } => { a.w = w; a.h = h; a.lay_out(); a.scroll_by(0.0) }
         .Look => a.look()
     }
+    if a.outline.rev != rev || a.outline.zoom != zoom { a.let_go() }
     if a.name == name && a.outline.rev != rev && a.outline.rev != a.saved { a.waiting += 1; cmds.after(std.time.millis(300), .Save) }
     cmds.focus(if a.palette is .Some(_) { palette_box(box_scope()) } else { field_id() })
 }
@@ -755,7 +765,7 @@ fn App.press_mouse(mut a: App, x: f32, y: f32, mods: ui.Mods, ns: u64) needs { W
         // Words that are open for editing are only words, unless you hold Cmd.
         .Link { i, n, at } => if mods.shift || (!mods.cmd && a.is_open(i, n)) { a.press_text(i, at, x, mods.shift, ns) } else { a.hold = .Press(spot) }
         .Bullet { .. } | .Picture { .. } => a.hold = .Press(spot)
-        .Arrow(i) => { a.outline.toggle_fold(i); a.sync(); a.look_under() }
+        .Arrow(i) => { a.outline.toggle_fold(i); a.sync() }
         .Check(i) => { a.outline.check(i); a.lay_out() }
         .Title => a.run(.Rename)
         .Crumb(n) => { let id = a.page.crumbs[n].id; a.outline.zoom_to(id); a.sync() }
@@ -877,6 +887,9 @@ fn App.release(mut a: App) needs { World } {
     a.look_under()
 }
 
+/// The rows have changed, so whatever the mouse was about to click or drop may not be there any more.
+fn App.let_go(mut a: App) { if a.hold is .Press | .Carry { a.hold = .Nothing; a.landing = .None } }
+
 fn App.look_under(mut a: App) { a.hover = if a.x < 0.0 { .Nothing } else { a.page.hit(a.outline, a.x, a.y + a.scroll) } }
 
 /// A hand over what can be clicked, and an I-beam over text.
@@ -928,6 +941,8 @@ pub fn App.lay_out(mut a: App) {
     let typed = if composing { f.marked_line.clone() } else { f.value.clone() }
     let s = Setting { title: title_of(a.name).to_owned(), typed: move typed, near, count: a.mentions.len(), widths: a.widths.clone(), w: a.w - a.page_x(), h: a.view_h() }
     a.page = arrange(a.outline, s, { place, room => if picture_file(a.library.root, a.name, place) is .Some(f) { .Some(a.pictures.shown(f, room)) } else { .None } })
+    // The page may be shorter now, and there may be another row or link under the mouse.
+    a.scroll_by(0.0)
 }
 
 fn is_ascii(text: str) -> bool {
@@ -973,4 +988,7 @@ fn App.sees_caret(a: App) -> bool {
 /// Where the caret is drawn, counting unfinished input.
 pub fn App.caret(a: App) -> u64 { if a.field.marked_line.len() > 0 { a.field.clause.caret } else { a.outline.caret } }
 
-fn App.scroll_by(mut a: App, dy: f32) { a.scroll = std.num.clamp(a.scroll + dy, 0.0, std.num.max(0.0, a.page.height - a.view_h())) }
+fn App.scroll_by(mut a: App, dy: f32) {
+    a.scroll = std.num.clamp(a.scroll + dy, 0.0, std.num.max(0.0, a.page.height - a.view_h()))
+    a.look_under()
+}

@@ -215,3 +215,73 @@ test "a click on an empty part of the sidebar leaves the keyboard in the page" {
         assert b.rows() == "- ab\n"
     }
 }
+
+test "links from other notes that come and go while you watch can be clicked" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- [[Plan]] one\n- [[Plan]] two\n")?
+        let b = Bench.open("Plan")?
+        let (x, y) = (b.stage.app.page_x() + b.stage.app.page.left + 20.0, STRIP + b.stage.app.page.mentions + MENTIONS + MENTION + 10.0)
+        put("Ideas", "- [[Plan]] one, and that's all\n")?
+        b.wait(2500)
+        b.click(x, y)
+        assert b.stage.app.name == "Plan"
+        put("Ideas", "- [[Plan]] one\n- two\n- [[Plan]] three\n")?
+        b.wait(2500)
+        b.click(x, y)
+        assert b.stage.app.name == "Ideas" && b.here() == "[[Plan]] three"
+    }
+}
+
+test "a link can be typed away while the mouse is on it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- see [[Ideas]]\n- b\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Down)
+        let (x, y) = b.at_text(0, 8)
+        b.send(.Move { x, y })
+        assert b.stage.app.hover is .Link { .. }
+        b.key(.Up)
+        b.key(.End)
+        b.key(.Backspace, ui.Mods { cmd: true })
+        assert b.rows() == "- \n- b\n" && b.stage.app.hover is .Text { .. }
+    }
+}
+
+test "a bullet can go away while the mouse holds it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- b\n- c\n")?
+        let b = Bench.open("Plan")?
+        let (x, y) = b.at_bullet(2)
+        b.send(.Down { x, y })
+        put("Plan", "- a\n")?
+        b.give(.Look)
+        b.send(.Up { x, y })
+        assert b.rows() == "- a\n" && b.stage.app.outline.zoom is .None
+        // And while it's being carried.
+        put("Plan", "- a\n- b\n- c\n")?
+        b.give(.Look)
+        b.send(.Down { x, y })
+        b.send(.Move { x, y: y - 30.0 })
+        assert b.stage.app.hold is .Carry
+        b.key(.Char { ch: '.' }, ui.Mods { cmd: true })
+        b.send(.Move { x, y: y - 40.0 })
+        b.send(.Up { x, y: y - 40.0 })
+        assert b.rows() == "- a\n- b\n- c\n"
+    }
+}
+
+test "the page scrolls back when what's below goes away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let links = ""
+        for _ in 0..30u64 { links.push("- [[Plan]]\n") }
+        put("Ideas", links)?
+        let b = Bench.open("Plan")?
+        b.give(.Wheel { dy: 5000.0 })
+        assert b.stage.app.scroll > 0.0
+        put("Ideas", "- nothing\n")?
+        b.wait(2500)
+        assert b.stage.app.scroll == 0.0
+    }
+}
