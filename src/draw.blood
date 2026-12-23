@@ -1,0 +1,315 @@
+/// How the window looks. The page is painted straight from `Page`, a row at a time and only the rows
+/// you can see, so a long note is as quick as a short one. Typing goes through an invisible text
+/// field that sits where the caret is, which is where macOS puts its accents and emoji.
+namespace bloodliner
+
+pub fn page_id() -> ui.Id { ui.key("window").child("body").child("main").child("page") }
+pub fn field_id() -> ui.Id { page_id().child("typing").child("line").child("field") }
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    v.stack("window", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ink(BLACK)) }) }) { mut v =>
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            if !a.hidden { v.scope("side", { (move m: SidebarMsg) -> Msg => .Side { msg: move m } }) { mut v => draw_sidebar(a.sidebar, a.library, a.name, mut v) } }
+            v.col("main", ui.Box { h: .Fill }) { mut v =>
+                draw_strip(a, mut v)
+                v.stack("page", ui.Box { h: .Fill, style: v.style(ui.Style { clip_children: true }) }) { mut v => draw_page(a, mut v) }
+                v.on_input { move e => on_mouse(a, e) }
+            }
+        }
+        if a.suggest is .Some(s) { draw_guesses(a, s, mut v) }
+        if a.palette is .Some(p) { v.scope("box", { (move m: PaletteMsg) -> Msg => .Box { msg: move m } }) { mut v => draw_palette(p, mut v) } }
+    }
+}
+
+/// The notes that fit the link being typed, under the caret.
+fn draw_guesses(a: App, s: Suggest, mut v: ui.View<Msg>) {
+    let .Some(k) = a.page.find(a.outline.at) else { return }
+    let (x, y, h) = a.page.caret(k, a.caret())
+    v.stack("guesses", ui.Box { h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false }) }) { mut v =>
+        v.scope("list", { (move m: SuggestMsg) -> Msg => .Pick { msg: move m } }) { mut v => draw_suggest(s, a.page_x() + x - 10.0, STRIP + y - a.scroll + h + 2.0, mut v) }
+    }
+}
+
+fn on_mouse(a: App, e: ui.InputEvent) -> ui.Reply<Msg> {
+    match e.kind {
+        .Down { button, .. } if button is .Left => .Send(.Down { x: e.x, y: e.y, mods: e.mods, ns: e.time_ns })
+        // Moving around over the same thing changes nothing, so it needn't draw anything.
+        .Move => if a.hold is .Nothing && a.page.hit(a.outline, e.x, e.y + a.scroll) == a.hover && a.x >= 0.0 { .Pass } else { .Send(.Move { x: e.x, y: e.y }) }
+        .Up { .. } | .Cancel if !(a.hold is .Nothing) => .Send(.Up)
+        .Leave if a.hold is .Nothing => .Send(.Leave)
+        .Wheel { dy, .. } => .Send(.Wheel(dy))
+        _ => .Pass
+    }
+}
+
+/// Where you drag the window. Once the title has scrolled away, it says which note this is.
+fn draw_strip(a: App, mut v: ui.View<Msg>) {
+    let title = if a.scroll > HEAD - 24.0 { title_of(a.name).to_owned() } else { " " }
+    v.row("strip", ui.Box { h: .Fixed(STRIP), align: .Center, justify: .Center }) { mut v =>
+        v.text("title", title, v.style(ui.Style { font: mono(SMALL), color: .Some(ink(GREY)) }))
+    }
+}
+
+/// Puts text on the page, with its top left corner at x, y.
+fn write(mut v: ui.View<Msg>, text: str, x: f32, y: f32, h: f32, font: ui.Font, color: ui.Color) {
+    let wide = width_of(text, font.size_pt) * 1.7 + 40.0
+    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, wide, h), color, font })
+}
+
+fn block(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, radius: f32 = 0.0) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill, radius })
+}
+
+fn dot(mut v: ui.View<Msg>, x: f32, y: f32, size: f32, fill: ui.Color) { block(mut v, x - size / 2.0, y - size / 2.0, size, size, fill, size / 2.0) }
+
+/// How far below the top of its line text stands.
+fn foot(line: f32, size: f32) -> f32 { (line + size * 0.711) / 2.0 }
+
+fn draw_page(a: App, mut v: ui.View<Msg>) {
+    let p = a.page
+    draw_head(a, mut v)
+    let view = a.h - STRIP
+    let path = a.path_to_caret()
+    let k = p.row_at(a.scroll)
+    while k < p.rows.len() && p.rows[k].y < a.scroll + view { draw_row(a, k, path, mut v); k += 1 }
+    draw_mentions(a, mut v)
+    if a.landing is .Some(l) {
+        let (x, y) = p.landing_line(a.outline, l)
+        block(mut v, x + 4.0, y - a.scroll - 1.0, p.left + p.width - x - 4.0, 2.0, ink(RED), 1.0)
+        dot(mut v, x + 4.0, y - a.scroll, 8.0, ink(RED))
+    }
+    if p.height > view {
+        let tall = std.num.max(28.0, view * view / p.height)
+        block(mut v, p.w - 9.0, 4.0 + (view - tall - 8.0) * a.scroll / (p.height - view), 4.0, tall, ink(EDGE), 2.0)
+    }
+    // Everything below is a real control, and so has to come after what's painted.
+    for r in p.rows {
+        if r.y > a.scroll + view || r.y + r.h < a.scroll { continue }
+        for s in r.pictures { if picture_file(a.library.root, a.name, s.place) is .Some(f) { draw_picture(a.pictures, f, r.left, s.y - a.scroll, a.room_for(r.left), mut v) } }
+    }
+    draw_typing(a, mut v)
+    if a.outline.selecting() { draw_hints(a, mut v) }
+    if a.problem.len() > 0 { draw_problem(a, mut v) }
+}
+
+fn draw_head(a: App, mut v: ui.View<Msg>) {
+    let p = a.page
+    let y = 0.0 - a.scroll
+    if p.crumbs.len() == 0 {
+        let folder = folder_of(a.name).to_owned()
+        if folder.len() > 0 { write(mut v, std.text.replace(folder, "/", " / "), p.left, y + 10.0, 18.0, mono(SMALL), ink(GREY)) }
+        let most = (p.width / (27.0 * LETTER)).to_u64()
+        write(mut v, clip(title_of(a.name).to_owned(), most), p.left, y + 28.0, 40.0, mono(27.0, BOLD), ink(WHITE))
+        return
+    }
+    for n in 0..p.crumbs.len() {
+        let c = p.crumbs[n]
+        write(mut v, c.text, c.x, y + 38.0, 22.0, mono(SMALL), ink(if a.hover == .Crumb(n) { WHITE } else { GREY }))
+        write(mut v, "/", c.x + c.w + 6.5, y + 38.0, 22.0, mono(SMALL), ink(0x4A4A4A))
+    }
+}
+
+/// The lines leading down to the caret from everything it's inside: which level each is at, and the
+/// rows it runs past.
+struct Lead { depth: u64, from: u64, to: u64 }
+
+fn App.path_to_caret(a: App) -> Vec<Lead> {
+    let out: Vec<Lead> = []
+    let at = a.outline.at
+    let up = a.outline.parent_of(at)
+    while up is .Some(i) {
+        if a.outline.rows[i].depth < a.outline.floor() { break }
+        out.push(Lead { depth: a.outline.rows[i].depth - a.outline.floor(), from: i, to: at })
+        up = a.outline.parent_of(i)
+    }
+    out
+}
+
+/// The row the mouse is on, if it's on one.
+fn App.hovered(a: App) -> Option<u64> {
+    match a.hover { .Arrow(i) | .Bullet(i) | .Check(i) => .Some(i), .Text { i, .. } | .Link { i, .. } | .Picture { i, .. } => .Some(i), _ => .None }
+}
+
+fn draw_row(a: App, k: u64, path: Vec<Lead>, mut v: ui.View<Msg>) {
+    let page = a.page
+    let p = page.rows[k]
+    let i = p.i
+    let r = a.outline.rows[i]
+    let y = p.y - a.scroll
+    let top = y + p.top
+    let mid = top + p.line / 2.0
+    let selecting = a.outline.selecting()
+    let current = i == a.outline.at
+    let heading = a.outline.page() == .Some(i)
+    let (first, end) = a.outline.chosen()
+    let picked = selecting && i >= first && i < end
+    let carried = a.hold is .Carry && picked
+    let right = page.left + page.width
+
+    let level = ((p.x - page.left) / INDENT + 0.5).to_u64()
+    for d in 0..level {
+        let hot = false
+        for l in path { if l.depth == d && i > l.from && i <= l.to { hot = true } }
+        block(mut v, page.left + d.to_f32() * INDENT + 3.5, y, 1.0, p.h, if hot { ink(RED, 0.75) } else { ink(EDGE) })
+    }
+
+    if !(p.code is .No) && !picked { block(mut v, p.left - 12.0, y, right - p.left + 24.0, p.h, ink(0x141414)) }
+    if p.look.quote { block(mut v, p.left - 11.0, y + 2.0, 2.0, p.h - 4.0, ink(RED)) }
+    if p.look.rule { block(mut v, p.left, mid, right - p.left, 1.0, ink(0x3A3A3A)) }
+
+    if !heading {
+        if a.outline.has_children(i) && (a.hovered() == .Some(i) || (current && !selecting)) {
+            write(mut v, if r.folded { "▸" } else { "▾" }, p.x - ARROW + 3.0, top, p.line, mono(11.0), ink(if a.hover == .Arrow(i) { WHITE } else { 0x5A5A5A }))
+        }
+        let on = a.hover == .Bullet(i)
+        let color = if current || picked { RED } else if on { WHITE } else { 0x8A8A8A }
+        if r.mark is .Number { .. } {
+            let text = "${p.number}."
+            let edge = p.left - (if r.task is .None { 0.0 } else { CHECK })
+            write(mut v, text, edge - 7.0 - width_of(text, TEXT), top, p.line, mono(TEXT), ink(color))
+        } else if !r.plain() {
+            if r.folded && a.outline.has_children(i) { dot(mut v, p.x + 4.0, mid, 15.0, ink(color, 0.28)) } else if on { dot(mut v, p.x + 4.0, mid, 15.0, ink(WHITE, 0.12)) }
+            dot(mut v, p.x + 4.0, mid, 6.0, ink(color))
+        }
+    }
+    if !(r.task is .None) { draw_check(a, i, r.task is .Done, picked, p.left - CHECK, mid, mut v) }
+
+    if picked { for s in p.pictures { block(mut v, p.left - 3.0, s.y - a.scroll - 3.0, s.w + 6.0, s.h + 6.0, ink(RED), 8.0) } }
+    if picked && !p.bare {
+        // A label around each line, like a highlighter.
+        for n in 0..p.flow.lines.len() { block(mut v, p.left - 5.0, top + n.to_f32() * p.line, std.num.max(6.0, p.flow.lines[n]) + 10.0, p.line, ink(RED, if carried { 0.45 } else { 1.0 }), 3.0) }
+    }
+    if current && !selecting { draw_selection(a, k, mut v) }
+
+    let typed = a.typed().to_owned()
+    let text = if current && !selecting { typed[0..] } else { r.text[0..] }
+    if text.len() == 0 && a.outline.rows.len() == 1 { write(mut v, "Start writing. [[ links to a note, and ⌘K does everything else.", p.left, top, p.line, mono(p.size), ink(0x4A4A4A)) }
+    let hot_link: Option<u64> = if a.hover is .Link { i: at, n, .. } && at == i { .Some(n) } else { .None }
+    for run in p.flow.runs { draw_run(a, p, r, text, run, top, picked, hot_link, mut v) }
+}
+
+fn draw_run(a: App, p: Placed, r: Row, text: str, run: Run, top: f32, picked: bool, hot_link: Option<u64>, mut v: ui.View<Msg>) {
+    let look = run.look
+    let x = p.left + run.x
+    let y = top + run.line.to_f32() * p.line
+    let done = r.task is .Done
+    let hot = hot_link is .Some(n) && run.from >= p.look.links[n].from && run.from < p.look.links[n].to
+    let block_code = !(p.code is .No)
+    if look.glow && !look.mark && !picked { block(mut v, x - 1.0, y + (p.line - p.size * 1.4) / 2.0, run.w + 2.0, p.size * 1.4, mix(BLACK, RED, 0.42), 2.0) }
+    if look.code && !look.mark && !block_code && !picked { block(mut v, x - 3.0, y + (p.line - p.size * 1.4) / 2.0, run.w + 6.0, p.size * 1.4, ink(0x1F1F1F), 3.0) }
+    let color = if picked { BLACK } else if look.mark { 0x5E5E5E } else if done { GREY } else if look.tag { RED } else if look.link && hot { RED } else if p.code is .First | .Last { 0x4A4A4A } else if block_code { SOFT } else if p.look.quote { SOFT } else if look.strike { GREY } else { WHITE }
+    let base = y + foot(p.line, p.size)
+    if look.link && !look.mark { block(mut v, x, base + 2.5, run.w, 1.0, ink(if picked { BLACK } else { RED }, if done { 0.5 } else { 1.0 })) }
+    if (look.strike || done) && !look.mark { block(mut v, x, base - p.size * 0.27, run.w, 1.0, ink(if picked { BLACK } else { GREY })) }
+    let face = if look.bold && look.italic { BOLD_ITALIC } else if look.bold { BOLD } else if look.italic { ITALIC } else { REGULAR }
+    write(mut v, text[run.from..run.to].clone(), x, y, p.line, mono(p.size, face), ink(color))
+    let _ = a.scroll
+}
+
+fn draw_check(a: App, i: u64, done: bool, picked: bool, x: f32, mid: f32, mut v: ui.View<Msg>) {
+    let hot = a.hover == .Check(i)
+    let at = ui.Rect.new(x, mid - 7.0, 14.0, 14.0)
+    if done {
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink(RED), radius: 3.5 })
+        write(mut v, "✓", x + 3.2, mid - 7.5, 14.0, mono(12.0, BOLD), ink(BLACK))
+    } else {
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius: 3.5, border_w: 1.5, border_color: ink(if hot || picked { RED } else { 0x6A6A6A }) })
+    }
+}
+
+/// The caret, or what's selected, or the part of a word that isn't finished yet.
+fn draw_selection(a: App, k: u64, mut v: ui.View<Msg>) {
+    let p = a.page.rows[k]
+    let f = a.field
+    let composing = f.marked_line.len() > 0
+    let sel = if composing { f.marked } else { f.selection }
+    let from = p.flow.find(sel.start())
+    let to = p.flow.find(sel.end())
+    let top = p.y - a.scroll + p.top
+    if sel.start() != sel.end() {
+        for n in from.line..(to.line + 1) {
+            let x0 = if n == from.line { from.x } else { 0.0 }
+            let x1 = if n == to.line { to.x } else { p.flow.lines[n] + 5.0 }
+            let y = top + n.to_f32() * p.line
+            if composing { block(mut v, p.left + x0, y + foot(p.line, p.size) + 3.0, x1 - x0, 1.5, ink(RED)) }
+            else { block(mut v, p.left + x0, y, std.num.max(2.0, x1 - x0), p.line, mix(BLACK, RED, 0.6), 2.0) }
+        }
+        if !composing { return }
+    }
+    let (x, y, h) = a.page.caret(k, a.caret())
+    let tall = p.size * 1.36
+    block(mut v, x - 1.0, y - a.scroll + (h - tall) / 2.0, 2.0, tall, ink(RED), 1.0)
+}
+
+/// The lines in other notes that link here.
+fn draw_mentions(a: App, mut v: ui.View<Msg>) {
+    let p = a.page
+    if p.count == 0 { return }
+    let y = p.mentions - a.scroll
+    block(mut v, p.left, y - 18.0, p.width, 1.0, ink(EDGE))
+    write(mut v, "LINKED FROM", p.left, y, 20.0, mono(10.5, BOLD), ink(GREY))
+    let most = (p.width / (TEXT * LETTER)).to_u64()
+    for n in 0..a.mentions.len() {
+        let m = a.mentions[n]
+        let top = y + MENTIONS + n.to_f32() * MENTION
+        if top > a.h || top + MENTION < 0.0 { continue }
+        let hot = a.hover == .Mention(n)
+        if hot { block(mut v, p.left - 10.0, top, p.width + 20.0, MENTION - 4.0, ink(RAISED), 5.0) }
+        write(mut v, clip(m.name, most), p.left, top + 4.0, 19.0, mono(12.5, BOLD), ink(if hot { RED } else { WHITE }))
+        write(mut v, clip(plain_text(m.text), (p.width / (12.5 * LETTER)).to_u64()), p.left, top + 23.0, 19.0, mono(12.5), ink(GREY))
+    }
+}
+
+/// What the current row says, with any unfinished input in it.
+pub fn App.typed(a: App) -> view str { if a.field.marked_line.len() > 0 { a.field.marked_line } else { a.field.value } }
+
+/// The text field that does the typing: invisible, one point wide, and where the caret is. Every key
+/// goes to the app first.
+fn draw_typing(a: App, mut v: ui.View<Msg>) {
+    let clear = ui.Color.clear()
+    let hidden = v.style(ui.Style {
+        font: mono(TEXT), pad: ui.Insets.zero(), color: .Some(clear), caret_ink: .Some(clear)
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear)
+    })
+    let (x, y, h) = if a.page.find(a.outline.at) is .Some(k) { a.page.caret(k, a.caret()) } else { (0.0f32, 0.0f32, LINE) }
+    let top = std.num.clamp(y - a.scroll, 0.0, std.num.max(0.0, a.h - STRIP - h))
+    v.col("typing", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("above", .Fill, .Fixed(top))
+        v.row("line", ui.Box { h: .Fixed(h) }) { mut v =>
+            v.spacer("before", .Fixed(std.num.max(0.0, x)), .Fill)
+            v.text_field("field", "Row", a.field, ui.FieldSpec { w: .Fixed(1.0), h: .Fixed(h), style: hidden }) { move change => .Type { change: move change } }
+            v.on_input { move e =>
+                match move e.kind {
+                    .Key { key, .. } if ours(key, e.mods) => .Send(.Key { key, mods: e.mods })
+                    .Composing { text, caret } => .Send(.Compose { text: move text, caret })
+                    .Down { .. } => .Take
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}
+
+const HINTS: str = "⌫ delete   ⇥ indent   ⌥↑↓ move   ⌘C copy   ⏎ edit"
+
+/// What you can do with the rows you've selected.
+fn draw_hints(a: App, mut v: ui.View<Msg>) {
+    let (first, end) = a.outline.chosen()
+    let count = if end - first == 1 { "1 row" } else { "${end - first} rows" }
+    v.col("hints", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 16.0 } }) { mut v =>
+        v.row("bar", ui.Box { w: .Fixed(width_of("$count$HINTS", SMALL) + 50.0), h: .Fixed(32.0), align: .Center, gap: 14.0, pad: ui.Insets.xy(5.0, 0.0), style: v.style(ui.Style { bg: .Some(ink(RAISED)), border: .Some(ink(EDGE)), border_w: 1.0, radius: 7.0 }) }) { mut v =>
+            v.row("count", ui.Box { w: .Fixed(width_of(count, SMALL) + 16.0), h: .Fixed(22.0), align: .Center, justify: .Center, style: v.style(ui.Style { bg: .Some(ink(RED)), radius: 4.0 }) }) { mut v =>
+                v.text("n", count, v.style(ui.Style { font: mono(SMALL, BOLD), color: .Some(ink(BLACK)) }))
+            }
+            v.text("keys", HINTS, v.style(ui.Style { font: mono(SMALL), color: .Some(ink(GREY)) }))
+        }
+    }
+}
+
+fn draw_problem(a: App, mut v: ui.View<Msg>) {
+    v.col("problem", ui.Box { h: .Fill, align: .Center, justify: .End, pad: ui.Insets { left: 20.0, top: 0.0, right: 20.0, bottom: 16.0 } }) { mut v =>
+        v.row("label", ui.Box { w: .Hug, max_w: 560.0, pad: ui.Insets.xy(12.0, 7.0), style: v.style(ui.Style { bg: .Some(ink(RED)), radius: 6.0 }) }) { mut v =>
+            v.text("text", a.problem, v.style(ui.Style { font: mono(12.0, BOLD), color: .Some(ink(BLACK)) }))
+        }
+    }
+}

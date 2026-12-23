@@ -1,3 +1,118 @@
+/// The Mac app: the window, the clipboard, and where your notes are.
 namespace bloodliner
 
-pub fn main() -> u8 { 0 }
+pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host, Trash.Mac, ui.desktop.DesktopSys, ui.desktop.Host.Live, PictureReader } { run() } }
+
+/// Where the app keeps the little it has to remember: which folder, and which note was open.
+fn memory_file() -> str needs { std.sys.Env } { "${home()}/Library/Application Support/Bloodliner/last" }
+
+fn home() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") ?? "/tmp" }
+
+fn run() -> u8 needs { ui.WindowHost, World, std.sys.Env, std.sys.Stdio } {
+    let memory = memory_file()
+    let last = split_lines((try std.sys.Fs.read_text(memory)).ok() ?? "")
+    let args = std.os.args()
+    let root = if args.len() > 0 { absolute(args[0]) } else if last.len() > 0 { last[0].clone() } else { "${home()}/Bloodliner" }
+    let note = if args.len() == 0 && last.len() > 1 { last[1].clone() } else { "Welcome" }
+    let app = App { pictures: Pictures.open() }
+    try {
+        if args.len() == 0 && !std.sys.Fs.exists(root)? { write_welcome(root)? }
+        app.open_library(root, note)?
+    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Can't open $root: $kind"); return 1 } }
+
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    for f in faces() { r.font(f.slot, if (try std.sys.Fs.exists(f.file)).ok() ?? false { f.file } else { f.spare }) }
+    let spec = ui.app.WindowSpec { kind: .Standard { initial_size: ui.app.Size.new(app.w, app.h), min: .Some(ui.app.Size.new(520.0, 360.0)) }, capacity: 1024 }
+    let measured = 0u64
+    let shown = ""
+    let started = false
+    let ready = woken()
+    // The first turn would fall asleep before the first picture starts loading.
+    r.wake_now()
+    while r.next(
+        mut app,
+        { a, mut sh =>
+            sh.window_with(ui.app.MAIN, if a.name.len() > 0 { title_of(a.name).to_owned() } else { "Bloodliner" }, spec)
+            sh.on_change { info => .Resize { w: info.w, h: info.h } }
+            sh.every("look", std.time.millis(2000), .Look)
+            sh.fd(ready, .Ready)
+        },
+        { _, a, mut v => draw(a, mut v) },
+        { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) },
+    ) {
+        if !started { started = true; let _ = r.send(mut app, ui.app.MAIN, .Look) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) } }
+        if app.outline.rev != measured || app.name != shown {
+            measured = app.outline.rev
+            shown = app.name.clone()
+            measure(mut r, mut app)
+            remember(memory, app)
+        }
+        do_errand(mut r, mut app)
+        load_pictures(mut r, mut app)
+        let cursor = app.cursor()
+        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_cursor(cursor) }
+    }
+    app.save()
+    remember(memory, app)
+    if r.has_open_error(ui.app.MAIN) { 2 } else { 0 }
+}
+
+fn absolute(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.resolve(path)).ok() ?? path.clone() }
+
+fn remember(file: str, a: App) needs { std.sys.Fs } {
+    let folder = file[0..file.len() - "/last".len()].clone()
+    let text = std.bytes.of_str("${a.library.root}\n${a.name}\n")
+    // It only saves you a click next time, so it isn't worth bothering you if it fails.
+    let _ = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(file, text.view_of())?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Finds out how wide the letters are that aren't in our typeface, such as 日 or 😀.
+fn measure(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.WindowHost } {
+    let new = a.strangers()
+    if new.len() == 0 { return }
+    let widths: Vec<f32> = []
+    let _ = r.with_window(ui.app.MAIN) { mut w => for letter in new { widths.push(w.measure_text(letter, 100.0, REGULAR, "") / 100.0) } }
+    if widths.len() != new.len() { return }
+    for i in 0..new.len() { a.widths.odd.insert(new[i].clone(), if widths[i] > 0.0 { widths[i] } else { LETTER }) }
+    a.lay_out()
+    r.wake_now()
+}
+
+fn load_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.WindowHost, PictureReader } {
+    let near = a.near_pictures()
+    let now = r.now_ns()
+    let changed = false
+    let _ = r.with_window(ui.app.MAIN) { mut w => changed = a.pictures.load(near, now, mut w) }
+    if changed { a.lay_out(); r.invalidate(ui.app.MAIN); r.wake_now() }
+}
+
+fn do_errand(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.WindowHost, World } {
+    let errand = std.mem.replace(mut a.errand, .None)
+    match move errand {
+        .Some(.Copy(text)) => { let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.clipboard_write(text) } }
+        .Some(.Paste) => {
+            // Files come first, because Finder also copies their names as text.
+            let files = try { ui.desktop.clipboard_read_files()? } catch { _ => [] }
+            let text = ""
+            let _ = r.with_window(ui.app.MAIN) { mut w => text = w.clipboard_read() ?? "" }
+            let png: Option<Vec<u8>> = if files.len() == 0 && text.len() == 0 { try { ui.desktop.clipboard_read_png()? } catch { _ => .None } } else { .None }
+            let msg: Msg = if files.len() > 0 { .PasteFiles { paths: files } } else if png is .Some(bytes) { .PastePicture { png: bytes.clone() } } else { .Paste(move text) }
+            let _ = r.send(mut a, ui.app.MAIN, move msg) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) }
+        }
+        .Some(.PickFolder) => {
+            let options = ui.desktop.OpenFileOptions { title: .Some("Where are your notes?"), prompt: .Some("Open"), can_choose_files: false, can_choose_directories: true }
+            let picked = try { ui.desktop.open_files(options)? } catch { _ => .None }
+            if picked is .Some(paths) && paths.len() > 0 {
+                try { a.open_library(paths[0], "")? } catch { std.sys.IoError { kind, .. } => a.problem = "Can't open that folder: $kind" }
+                r.wake_now()
+            }
+        }
+        .Some(.PickPicture) => {
+            let options = ui.desktop.OpenFileOptions { title: .Some("Which picture?"), prompt: .Some("Insert"), allows_multiple: true, allowed_extensions: ["png", "jpg", "jpeg", "heic", "gif", "webp", "tiff"] }
+            let picked = try { ui.desktop.open_files(options)? } catch { _ => .None }
+            if picked is .Some(paths) && paths.len() > 0 { let _ = r.send(mut a, ui.app.MAIN, .PasteFiles { paths: paths.clone() }) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) } }
+        }
+        .None => {}
+    }
+}

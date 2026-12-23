@@ -153,6 +153,13 @@ pub fn Outline.go(mut o: Outline, i: u64, caret: u64) {
 
 fn Outline.go_end(mut o: Outline, i: u64) { let end = o.rows[i].text.len(); o.go(i, end) }
 
+/// Goes to row `i` wherever it is, opening what it's inside and zooming out if it has to.
+pub fn Outline.show(mut o: Outline, i: u64) {
+    if o.page() is .Some(p) && (i < p || i >= o.end_of(p)) { o.zoom = .None }
+    o.reveal(i)
+    o.go_end(i)
+}
+
 pub fn Outline.pick(mut o: Outline, id: u64) {
     if o.find(id) is .Some(i) && (i != o.at || o.from is .Some(_)) { o.go_end(i) }
 }

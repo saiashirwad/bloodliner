@@ -214,6 +214,12 @@ pub fn Palette.open(ask: Ask, l: Library, recent: Vec<str>) -> Palette {
     p
 }
 
+/// Types some words into it.
+pub fn Palette.search(mut p: Palette, words: str, l: Library) {
+    p.field.set(words)
+    p.fill(l)
+}
+
 pub fn Palette.on(mut p: Palette, move msg: PaletteMsg, l: Library) -> Option<PaletteAct> {
     match move msg {
         .Type { change } => {

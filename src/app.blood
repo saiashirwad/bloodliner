@@ -1,0 +1,939 @@
+/// What the app remembers, and what every key, click and message does to it. It gets at files, the
+/// clock and the web only through the services in `World`, so the tests run all of it on a pretend
+/// disk.
+namespace bloodliner
+
+pub bundle World = { std.sys.Fs, std.sys.Clock, Trash, ui.desktop.Host, PictureReader }
+
+pub enum Msg {
+    Key { key: ui.KeyIn, mods: ui.Mods }
+    Type { change: ui.FieldChange }
+    /// Unfinished input, such as the ´ before é.
+    Compose { text: str, caret: u64 }
+    /// The mouse, where it is in the page's part of the window.
+    Down { x: f32, y: f32, mods: ui.Mods, ns: u64 }
+    Move { x: f32, y: f32 }
+    Up
+    Leave
+    Wheel { dy: f32 }
+    /// Time to scroll on, while the mouse is held near the top or bottom.
+    Glide
+    Side { msg: SidebarMsg }
+    Box { msg: PaletteMsg }
+    Pick { msg: SuggestMsg }
+    Run { command: Command }
+    Paste { text: str }
+    PastePicture { png: Vec<u8> }
+    /// Files copied in Finder, or picked for a note.
+    PasteFiles { paths: Vec<str> }
+    /// Something finished loading, so it can be drawn.
+    Ready
+    Resize { w: f32, h: f32 }
+    /// Another app may have changed something.
+    Look
+    Save
+}
+
+/// What the mouse is doing while it's held down.
+@derive(Copy, Eq, Show)
+pub enum Hold {
+    Nothing
+    /// Selecting text in the row it went down on.
+    Text
+    /// Selecting whole rows, from the one it went down on.
+    Rows
+    /// On something that could still turn out to be clicked or dragged.
+    Press { spot: Spot }
+    /// Carrying rows by their bullet.
+    Carry
+}
+
+/// Things only the window can do. `main.blood` does them after each turn.
+pub enum Errand { Copy { text: str }, Paste, PickFolder, PickPicture }
+
+/// A note you've had open. It keeps its undo history and its place.
+struct Shelved { name: str, text: str, outline: Outline, format: Format, scroll: f32 }
+
+pub struct App {
+    library: Library = Library {}
+    /// The open note: its name, its rows, and how its file is written.
+    name: str = ""
+    outline: Outline = Outline {}
+    format: Format = Format {}
+    /// The edit that was last saved, and how many saves are waiting for a pause in typing.
+    saved: u64 = 0
+    waiting: u64 = 0
+    /// The text of the current row, with its selection. `outline` has the same text and caret.
+    field: ui.TextField = ui.TextField {}
+    /// Lines in other notes that link here.
+    mentions: Vec<Place> = []
+    page: Page = Page {}
+    widths: Widths = Widths {}
+    pictures: Pictures = Pictures {}
+    /// The window, and how far down the page it shows.
+    w: f32 = 1040.0
+    h: f32 = 720.0
+    scroll: f32 = 0.0
+    /// The mouse, and what it's over.
+    x: f32 = -1.0
+    y: f32 = -1.0
+    hover: Spot = .Nothing
+    hold: Hold = .Nothing
+    landing: Option<Landing> = .None
+    /// Where Up and Down aim, so passing a short row doesn't lose your place.
+    aim: Option<f32> = .None
+    sidebar: Sidebar = Sidebar {}
+    hidden: bool = false
+    palette: Option<Palette> = .None
+    suggest: Option<Suggest> = .None
+    shelf: Vec<Shelved> = []
+    back: Vec<str> = []
+    forward: Vec<str> = []
+    recent: Vec<str> = []
+    /// What we last put on the clipboard, so our own rows come back exactly as they were.
+    copied: str = ""
+    errand: Option<Errand> = .None
+    problem: str = ""
+}
+
+/// The strip at the top belongs to macOS: it's where you drag the window.
+pub const STRIP: f32 = 38.0
+/// How close to the top or bottom the caret may get.
+const NEAR_EDGE: f32 = 40.0
+
+// Opening and saving
+
+/// Opens the folder at `root`, on the note called `name` if it's there.
+pub fn App.open_library(mut a: App, root: str, name: str) needs { World } fails { std.sys.IoError } {
+    let l = Library { root: root.clone() }
+    let _ = l.scan()?
+    a.save()
+    a.library = move l
+    a.shelf.clear()
+    a.back.clear()
+    a.forward.clear()
+    a.recent.clear()
+    a.name = ""
+    let first = if a.library.find(name) is .Some(_) { name.clone() } else if a.library.notes.len() > 0 { a.library.notes[0].name.clone() } else { "Untitled" }
+    a.show(first)
+}
+
+/// Opens a note, new or not, and remembers where you were.
+pub fn App.open(mut a: App, name: str) needs { World } {
+    let to = if a.library.find(name) is .Some(i) { a.library.notes[i].name.clone() } else { name.clone() }
+    if to == a.name { return }
+    if a.name.len() > 0 { a.back.push(a.name.clone()) }
+    a.forward.clear()
+    a.show(to)
+}
+
+pub fn App.go_back(mut a: App) needs { World } {
+    let .Some(to) = (try a.back.pop()).ok() else { return }
+    a.forward.push(a.name.clone())
+    a.show(to)
+}
+
+pub fn App.go_forward(mut a: App) needs { World } {
+    let .Some(to) = (try a.forward.pop()).ok() else { return }
+    a.back.push(a.name.clone())
+    a.show(to)
+}
+
+fn App.show(mut a: App, name: str) needs { World } {
+    a.save()
+    if a.name.len() > 0 {
+        let me = a.name.clone()
+        a.shelf.retain { s => s.name != me }
+        let text = a.seen()
+        let outline = std.mem.replace(mut a.outline, Outline {})
+        let format = std.mem.replace(mut a.format, Format {})
+        a.shelf.push(Shelved { name: move me, text: move text, outline: move outline, format: move format, scroll: a.scroll })
+    }
+    a.name = name.clone()
+    a.scroll = 0.0
+    let text = a.seen()
+    let kept = a.shelf.find_index { s => s.name == name && s.text == text }
+    if kept is .Some(i) && a.shelf.try_remove(i) is .Some(s) {
+        a.scroll = s.scroll
+        a.outline = move s.outline
+        a.format = move s.format
+    } else {
+        let note = read_note(text)
+        a.outline = Outline.from_rows(move note.rows)
+        a.format = move note.format
+        let end = a.outline.rows[0].text.len()
+        a.outline.go(0, end)
+    }
+    a.saved = a.outline.rev
+    a.recent.retain { r => r != name }
+    a.recent.push(name.clone())
+    if a.recent.len() > 30 { let _ = a.recent.try_remove(0) }
+    a.mentions = a.library.mentions(name)
+    a.sidebar.show(name)
+    a.measure_pictures()
+    a.suggest = .None
+    a.hold = .Nothing
+    a.sync()
+    a.lay_out()
+}
+
+/// What the open note's file said when we last looked.
+fn App.seen(a: App) -> str { if a.library.find(a.name) is .Some(i) { a.library.notes[i].text.clone() } else { "" } }
+
+/// Saves the open note if it changed, unless another app got there first.
+pub fn App.save(mut a: App) needs { World } {
+    if a.name.len() == 0 || a.outline.rev == a.saved { return }
+    a.settle(write_note(a.outline.rows, a.format))
+}
+
+/// Looks for changes other apps made, to this note and to the rest.
+pub fn App.look(mut a: App) needs { World } {
+    if a.name.len() > 0 {
+        let ours = if a.outline.rev == a.saved { a.seen() } else { write_note(a.outline.rows, a.format) }
+        a.settle(move ours)
+    }
+    let changed = try { a.library.scan()? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
+    if changed { a.mentions = a.library.mentions(a.name) }
+    a.measure_pictures()
+}
+
+/// Brings our version of the note, the one we last saw and the one in the file together. See
+/// `sync.blood` for why nothing gets lost.
+fn App.settle(mut a: App, move ours: str) needs { World } {
+    let seen = a.seen()
+    // If the file is gone, someone moved or deleted it. What you've typed since still gets saved.
+    let now = a.library.read(a.name) ?? seen.clone()
+    let name = a.name.clone()
+    match decide(ours, seen, now) {
+        .Nothing => a.saved = a.outline.rev
+        .Write => if a.write(name, ours) { a.saved = a.outline.rev }
+        .Take => a.take(now)
+        .Fork => {
+            let spare = a.library.free_name("$name (my copy)")
+            if !a.write(spare, ours) { return }
+            a.take(now)
+            a.problem = "Another app changed this note too. What you wrote is in “${title_of(spare)}”."
+        }
+    }
+}
+
+fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
+    try { a.library.save(name, text)?; a.problem = ""; true }
+    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; false } }
+}
+
+/// Shows a newer version of the open note. Undo brings the old one back.
+fn App.take(mut a: App, text: str) needs { World } {
+    let note = read_note(text)
+    a.format = move note.format
+    a.outline.replace(move note.rows)
+    a.saved = a.outline.rev
+    let name = a.name.clone()
+    a.library.note_seen(name, text)
+    a.sync()
+}
+
+/// Gives a note or folder a new name or place, and fixes the links to it.
+fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
+    if from == to { return }
+    let taken = if folder { a.library.folders.contains(to) } else { a.library.find(to) is .Some(i) && a.library.notes[i].name != from }
+    if taken { a.problem = "There's already something called “${title_of(to)}” there."; return }
+    a.save()
+    if !folder && a.library.find(from) is .None { a.name = to.clone(); return }
+    try { a.library.rename(from, to, folder)?; a.problem = "" } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't rename “${title_of(from)}”: $kind"; return } }
+    if folder { a.sidebar.renamed(from, to) }
+    rename_in(mut a.back, from, to, folder)
+    rename_in(mut a.forward, from, to, folder)
+    rename_in(mut a.recent, from, to, folder)
+    for s in mut a.shelf { if new_name(s.name, from, to, folder) is .Some(new) { s.name = move new } }
+    if new_name(a.name, from, to, folder) is .Some(new) { a.name = move new }
+    // This note may have linked to it.
+    let text = a.seen()
+    if text != write_note(a.outline.rows, a.format) { a.take(text) }
+    a.mentions = a.library.mentions(a.name)
+}
+
+fn rename_in(mut names: Vec<str>, from: str, to: str, folder: bool) {
+    for n in mut names { if new_name(n, from, to, folder) is .Some(new) { n = move new } }
+}
+
+fn forget(mut names: Vec<str>, name: str, folder: bool) { names.retain { n => n != name && !(folder && is_in(n, name)) } }
+
+fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
+    a.save()
+    if a.library.find(name) is .Some(_) || folder {
+        try { a.library.delete(name, folder)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't delete “${title_of(name)}”: $kind"; return } }
+    }
+    forget(mut a.back, name, folder)
+    forget(mut a.forward, name, folder)
+    forget(mut a.recent, name, folder)
+    a.shelf.retain { s => s.name != name && !(folder && is_in(s.name, name)) }
+    if a.name != name && !(folder && is_in(a.name, name)) { a.mentions = a.library.mentions(a.name); return }
+    let next = if a.recent.len() > 0 { a.recent[a.recent.len() - 1].clone() } else if a.library.notes.len() > 0 { a.library.notes[0].name.clone() } else { "Untitled" }
+    // It's gone, so there's nothing to keep of it.
+    a.name = ""
+    a.outline = Outline {}
+    a.show(next)
+}
+
+// Messages
+
+pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
+    let rev = a.outline.rev
+    let name = a.name.clone()
+    match move msg {
+        .Move { x, y } => { a.move_to(x, y, mut cmds); return }
+        .Leave => { a.x = -1.0; a.y = -1.0; a.hover = .Nothing; return }
+        .Wheel(dy) => { a.scroll_by(dy); a.look_under(); return }
+        .Glide => { a.glide(mut cmds); return }
+        .Save => { a.waiting -= std.num.min(a.waiting, 1); if a.waiting == 0 { a.save() }; return }
+        .Key { key, mods } => a.press(key, mods)
+        .Type(change) => a.type_change(change)
+        .Compose { text, caret } => if !a.outline.selecting() { a.field.preedit(text, caret, caret); a.follow() }
+        .Down { x, y, mods, ns } => a.press_mouse(x, y, mods, ns)
+        .Up => a.release()
+        .Side(msg) => {
+            let later = ui.Cmds.new<SidebarMsg>()
+            let act = a.sidebar.on(move msg, mut later)
+            later.drain { move e => cmds.push(e.map { (move m: SidebarMsg) -> Msg => .Side { msg: move m } }) }
+            if act is .Some(it) { a.side_act(it) }
+            // Its edge may have moved, and the page with it.
+            if a.page.w != a.w - a.page_x() { a.lay_out() }
+        }
+        .Box(msg) => {
+            let open = std.mem.replace(mut a.palette, .None)
+            if move open is .Some(p) {
+                let act = p.on(move msg, a.library)
+                a.palette = .Some(move p)
+                if act is .Some(it) { a.box_act(it) }
+            }
+        }
+        .Pick(msg) => a.pick(msg)
+        .Run(command) => a.run(command)
+        .Paste(text) => a.paste(text)
+        .PastePicture(png) => a.paste_picture(png)
+        .PasteFiles(paths) => a.paste_files(paths)
+        .Ready => return
+        .Resize { w, h } => { a.w = w; a.h = h; a.lay_out(); a.scroll_by(0.0) }
+        .Look => a.look()
+    }
+    if a.name == name && a.outline.rev != rev && a.outline.rev != a.saved { a.waiting += 1; cmds.after(std.time.millis(300), .Save) }
+    cmds.focus(if a.palette is .Some(_) { palette_box(box_scope()) } else { field_id() })
+}
+
+pub fn box_scope() -> ui.Id { ui.key("window").child("box") }
+
+fn App.side_act(mut a: App, act: SidebarAct) needs { World } {
+    match act {
+        .Search => a.ask(.Find)
+        .Open(name) => a.open(name)
+        .NewNote(folder) => a.ask(.NewNote(folder.clone()))
+        .NewFolder(folder) => a.ask(.NewFolder(folder.clone()))
+        .Rename { name, folder } => a.ask(.Rename { name: name.clone(), folder })
+        .Move { name, folder } => a.ask(.Move { name: name.clone(), folder })
+        .MoveTo { name, folder, into } => a.rename(name, join_name(into, title_of(name).to_owned()), folder)
+        .Reveal { name, folder } => a.reveal(name, folder)
+        .Delete { name, folder } => a.delete(name, folder)
+    }
+}
+
+fn App.box_act(mut a: App, act: PaletteAct) needs { World } {
+    a.palette = .None
+    match act {
+        .Close => {}
+        .Run(command) => a.run(command)
+        .Open { name, line } => { a.open(name); if line is .Some(n) { a.go_to_line(n) } }
+        .Create(name) => a.open(name)
+        .CreateFolder(name) => try { a.library.add_folder(name)? } catch { std.sys.IoError { kind, .. } => a.problem = "Couldn't make that folder: $kind" }
+        .Rename { from, to, folder } => a.rename(from, to, folder)
+    }
+}
+
+fn App.ask(mut a: App, what: Ask) {
+    let recent: Vec<str> = []
+    let i = a.recent.len()
+    while i > 0 { i -= 1; if a.recent[i] != a.name { recent.push(a.recent[i].clone()) } }
+    a.suggest = .None
+    a.palette = .Some(Palette.open(what, a.library, recent))
+}
+
+/// Opens the palette with something typed in it already.
+fn App.ask_for(mut a: App, words: str) {
+    a.ask(.Find)
+    let open = std.mem.replace(mut a.palette, .None)
+    if move open is .Some(p) { p.search(words, a.library); a.palette = .Some(move p) }
+}
+
+fn App.go_to_line(mut a: App, line: u64) {
+    let i = std.num.min(row_of_line(a.seen(), line), a.outline.rows.len() - 1)
+    a.outline.show(i)
+    a.sync()
+}
+
+fn App.reveal(mut a: App, name: str, folder: bool) needs { World } {
+    let file = if folder { "${a.library.root}/$name" } else { a.library.file(name) }
+    try { ui.desktop.reveal_file(file)? } catch { _ => a.problem = "Couldn't show that in Finder." }
+}
+
+pub fn App.run(mut a: App, command: Command) needs { World } {
+    let name = a.name.clone()
+    match command {
+        .Find => a.ask(.Find)
+        .NewNote => a.ask(.NewNote(folder_of(name).to_owned()))
+        .NewFolder => a.ask(.NewFolder(folder_of(name).to_owned()))
+        .Rename => a.ask(.Rename { name: move name, folder: false })
+        .Move => a.ask(.Move { name: move name, folder: false })
+        .Delete => a.delete(name, false)
+        .Today => a.today()
+        .Back => a.go_back()
+        .Forward => a.go_forward()
+        .Sidebar => { a.hidden = !a.hidden; a.lay_out(); a.follow() }
+        .FollowLink => a.follow_link_at_caret()
+        .Reveal => a.reveal(name, false)
+        .OpenFolder => a.errand = .Some(.PickFolder)
+        .Picture => a.errand = .Some(.PickPicture)
+        .ZoomIn => { a.outline.zoom_in(); a.sync() }
+        .ZoomOut => { a.outline.zoom_out(); a.sync() }
+        .FoldAll => { a.outline.fold_all(true); a.sync() }
+        .UnfoldAll => { a.outline.fold_all(false); a.sync() }
+        .Task => { a.outline.cycle_task(); a.sync_marks() }
+        .Bullet => { a.outline.set_mark(.Bullet); a.sync_marks() }
+        .Number => { a.outline.set_mark(.Number { from: 1, step: 1 }); a.sync_marks() }
+        .Plain => { a.outline.set_mark(.Plain); a.sync_marks() }
+        .Bold => a.mark_text("**")
+        .Italic => a.mark_text("*")
+        .Code => a.mark_text("`")
+        .Strike => a.mark_text("~~")
+        .Highlight => a.mark_text("==")
+        .Undo => { a.outline.undo(); a.sync() }
+        .Redo => { a.outline.redo(); a.sync() }
+    }
+}
+
+/// The note for today, in a folder of its own.
+fn App.today(mut a: App) needs { World } {
+    let now = std.sys.Clock.wall()
+    let day = try { std.time.local(now)? } catch { std.sys.IoError { .. } => std.time.utc(now) }
+    a.open("Journal/${std.time.format_civil(day, "%F")}")
+}
+
+fn App.mark_text(mut a: App, mark: str) {
+    if a.outline.selecting() { return }
+    let sel = a.field.selection
+    let (text, from, to) = toggle_mark(a.field.value, sel.start(), sel.end(), mark)
+    a.outline.type_text(text, to, true)
+    a.sync()
+    a.field.select(from, to)
+    a.outline.caret = a.field.selection.caret
+    a.follow()
+}
+
+// Links
+
+fn App.follow_link_at_caret(mut a: App) needs { World } {
+    let text = a.row().text.clone()
+    let at = a.outline.caret
+    for l in read_inline(text, .None).links { if at >= l.from && at <= l.to { let to = l.target.clone(); a.follow_link(to); return } }
+}
+
+fn App.follow_link(mut a: App, to: Target) needs { World } {
+    match to {
+        .Web(url) => try { ui.desktop.open_url(url)? } catch { _ => a.problem = "Couldn't open $url" }
+        .Tag(tag) => a.ask_for(tag)
+        .Note(name) => {
+            // A link can also go to some other file, such as a PDF. That opens where it is.
+            if a.file_at(name) is .Some(file) { try { ui.desktop.reveal_file(file)? } catch { _ => a.problem = "Couldn't show that in Finder." }; return }
+            if a.library.resolve(name, a.name) is .Some(i) {
+                let goal = a.library.notes[i].name.clone()
+                a.open(goal)
+                a.go_to_heading(name)
+                return
+            }
+            // A link to a note that isn't there yet makes one, next to this one.
+            let .Some(clean) = clean_name(std.text.replace(name, "%20", " ")) else { return }
+            a.open(if clean.contains("/") { clean } else { join_name(folder_of(a.name).to_owned(), clean) })
+        }
+    }
+}
+
+/// The file a link leads to, if it's a file and not a note.
+fn App.file_at(a: App, place: str) -> Option<str> needs { World } {
+    let .Some(file) = picture_file(a.library.root, a.name, place) else { return .None }
+    let path = a.pictures.path(file)
+    if path.ends_with(".md") || !((try std.sys.Fs.exists(path)).ok() ?? false) { return .None }
+    .Some(path)
+}
+
+/// [[Note#Heading]] goes to that heading.
+fn App.go_to_heading(mut a: App, link: str) {
+    let .Some(cut) = std.text.find_byte_from(link, 0) { b => b == '#' } else { return }
+    let want = link[cut + 1..].trim()
+    for i in 0..a.outline.rows.len() {
+        let text = a.outline.rows[i].text
+        if read_inline(text, .None).heading > 0 && std.text.eq_fold(plain_text(text).trim(), want) { a.outline.show(i); a.sync(); return }
+    }
+}
+
+// The keyboard
+
+fn App.press(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { World } {
+    if key is .Escape && a.hold is .Carry { a.hold = .Nothing; a.landing = .None; return }
+    if a.suggest is .Some(_) && SuggestMsg.from_key(key, mods) is .Some(msg) { a.pick(msg); return }
+    a.suggest = .None
+    let aim = a.aim
+    a.aim = .None
+    if Command.from_key(key, mods) is .Some(command) { a.run(command); return }
+    if a.press_anywhere(key, mods) { a.sync() }
+    else if a.outline.selecting() { a.press_rows(key, mods); a.sync() }
+    else if (key is .Up | .Down) && !mods.cmd && !mods.opt { a.press_line(key is .Down, mods.shift, aim) }
+    else { a.press_row(key, mods) }
+}
+
+/// Keys that do the same thing whether you're typing or have rows selected.
+fn App.press_anywhere(mut a: App, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let shove = mods.opt || (mods.cmd && mods.shift)
+    match key {
+        .Escape => a.outline.toggle_select()
+        .Tab if mods.shift => a.outline.outdent()
+        .Tab => a.outline.indent()
+        .Up if shove => a.outline.shove(false)
+        .Down if shove => a.outline.shove(true)
+        .Up if mods.cmd => a.outline.fold(true)
+        .Down if mods.cmd => a.outline.fold(false)
+        .Backspace if mods.cmd && mods.shift => a.outline.delete()
+        .Char(ch) if mods.cmd && ch == 'v' => a.errand = .Some(.Paste)
+        _ => return false
+    }
+    true
+}
+
+/// Keys while rows are selected.
+fn App.press_rows(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
+    match key {
+        .Up if mods.shift => a.outline.reach(false)
+        .Down if mods.shift => a.outline.reach(true)
+        .Up => a.outline.select_next(false)
+        .Down => a.outline.select_next(true)
+        .Left => a.outline.fold(true)
+        .Right => a.outline.fold(false)
+        .Enter => a.outline.toggle_select()
+        .Backspace | .Delete => a.outline.delete()
+        .Char(ch) if mods.cmd && ch == 'a' => a.outline.select_all()
+        .Char(ch) if mods.cmd && ch == 'c' => a.copy_rows()
+        .Char(ch) if mods.cmd && ch == 'x' => { a.copy_rows(); a.outline.delete() }
+        _ => {}
+    }
+}
+
+/// Up and Down go by the lines you see. With Shift they select, first text and then whole rows.
+fn App.press_line(mut a: App, down: bool, shift: bool, aim: Option<f32>) {
+    let .Some(k) = a.page.find(a.outline.at) else { return }
+    let caret = a.outline.caret
+    let (x, _, _) = a.page.caret(k, caret)
+    let to = a.page.next_line(k, caret, aim ?? x, down)
+    let size = a.field.value.len()
+    if shift {
+        // Once all the text that way is selected, it's the row's turn.
+        let edge = if down { size } else { 0 }
+        if to is .Some((n, at)) && n == k { a.field.select(a.field.selection.anchor, at) }
+        else if a.field.selection.caret != edge { a.field.select(a.field.selection.anchor, edge) }
+        else { a.outline.reach(down); a.sync(); return }
+        a.outline.caret = a.field.selection.caret
+        a.outline.typing = false
+    } else if to is .Some((n, at)) {
+        let i = a.page.rows[n].i
+        a.outline.go(i, at)
+        a.sync()
+    } else { let here = a.outline.at; a.outline.go(here, if down { size } else { 0 }); a.sync(); return }
+    a.aim = .Some(aim ?? x)
+    a.follow()
+}
+
+/// Keys while typing in a row. Anything not listed edits the text.
+fn App.press_row(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
+    let plain = mods == ui.Mods {}
+    let sel = a.field.selection
+    let size = a.field.value.len()
+    let at_start = plain && sel.empty() && sel.caret == 0
+    let at_end = plain && sel.empty() && sel.caret == size
+    match key {
+        .Enter => a.outline.split()
+        .Left if at_start => a.outline.back()
+        .Right if at_end => a.outline.forward()
+        .Backspace if at_start => a.outline.join()
+        .Delete if at_end => a.outline.join_next()
+        // First all of the text, then the row, then every row.
+        .Char(ch) if mods.cmd && ch == 'a' && sel.start() == 0 && sel.end() == size => a.outline.toggle_select()
+        // With no text selected, copy and cut take the whole row.
+        .Char(ch) if mods.cmd && ch == 'c' && sel.empty() => { a.copy_rows(); return }
+        .Char(ch) if mods.cmd && ch == 'x' && sel.empty() => { a.copy_rows(); a.outline.delete() }
+        _ => {
+            let was = a.field.value.clone()
+            match a.field.key(host_key(key, mods)) {
+                .Copy => a.copy_text(a.field.selected())
+                .Cut => { a.copy_text(a.field.selected()); let _ = a.field.cut() }
+                _ => {}
+            }
+            a.take_text(was, false)
+            a.follow()
+            return
+        }
+    }
+    a.sync()
+}
+
+/// The keys the app handles itself. Letters and input methods go through the text field.
+pub fn ours(key: ui.KeyIn, mods: ui.Mods) -> bool {
+    match key {
+        .Enter | .Tab | .Up | .Down | .Escape => true
+        _ => Command.from_key(key, mods) is .Some(_) || !(ui.edit_key(key, mods) is .Pass)
+    }
+}
+
+fn host_key(key: ui.KeyIn, mods: ui.Mods) -> ui.engine.HostEvent {
+    let code: i32 = match key {
+        .Backspace => ui.engine.HOST_KEY_BACKSPACE
+        .Delete => ui.engine.HOST_KEY_DELETE
+        .Left => ui.engine.HOST_KEY_LEFT
+        .Right => ui.engine.HOST_KEY_RIGHT
+        .Home => ui.engine.HOST_KEY_HOME
+        .End => ui.engine.HOST_KEY_END
+        .Char(ch) => ch.to_i32()
+        _ => 0
+    }
+    ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.mac_mod_bits(mods), a: code, b: 0, t_ns: 0 }
+}
+
+fn App.type_change(mut a: App, change: ui.FieldChange) needs { World } {
+    if a.outline.selecting() { return }
+    let was = a.field.value.clone()
+    let _ = a.field.apply_change(change)
+    a.take_text(was, change.text == " ")
+    if change.text == " " && a.field.value != was {
+        let before = a.outline.rev
+        a.outline.autoformat()
+        if a.outline.rev != before { a.sync() }
+    }
+    a.suggest = suggest(a.library, a.name, a.field.value, a.outline.caret)
+    if a.field.value.contains("![") { a.measure_pictures() }
+    a.follow()
+}
+
+/// Moves through the notes that fit the [[link you're typing, or puts the chosen one in.
+fn App.pick(mut a: App, msg: SuggestMsg) {
+    let open = std.mem.replace(mut a.suggest, .None)
+    if move open is .Some(s) {
+        match s.on(msg) {
+            .None => a.suggest = .Some(move s)
+            .Some(.Close) => {}
+            .Some(.Accept) => {
+                let (text, caret) = s.accept(a.library, a.name, a.field.value, a.outline.caret)
+                a.outline.type_text(text, caret, true)
+                a.sync()
+            }
+        }
+    }
+}
+
+// The clipboard
+
+fn App.copy_rows(mut a: App) { let text = a.outline.copied(); a.copied = text.clone(); a.errand = .Some(.Copy(move text)) }
+
+fn App.copy_text(mut a: App, move text: str) { a.errand = .Some(.Copy(move text)) }
+
+/// A line goes into the text. Several lines become rows, and rows we copied stay as they were.
+fn App.paste(mut a: App, text: str) {
+    if text.len() == 0 { return }
+    let lines: u64 = 0
+    for l in split_lines(text) { if l.trim().len() > 0 { lines += 1 } }
+    if text == a.copied { let note = read_note(text); a.outline.paste(move note.rows); a.sync(); return }
+    if lines > 1 || a.outline.selecting() {
+        // Among plain text, what you paste stays plain text too.
+        if a.row().plain() { let note = read_note(text); a.outline.paste(move note.rows) } else { a.outline.paste(rows_from_text(text)) }
+        a.sync()
+        return
+    }
+    let was = a.field.value.clone()
+    let sel = a.field.selection
+    let line = text.trim()
+    // An address pasted over some words turns them into a link.
+    let address = !line.contains(" ") && (line.starts_with("https://") || line.starts_with("http://"))
+    if address && !sel.empty() { let _ = a.field.paste("[${a.field.selected()}]($line)") } else { let _ = a.field.paste(text.trim_end()) }
+    a.take_text(was, true)
+    a.follow()
+}
+
+/// A pasted picture is saved next to the note, and goes in a row of its own unless you're on an
+/// empty one.
+fn App.paste_picture(mut a: App, png: Vec<u8>) needs { World } {
+    let link = try { save_picture(a.library.root, a.name, png.view_of())? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save the picture: $kind"; return } }
+    a.put_in([link])
+}
+
+/// Pictures are copied next to the note. Other files are linked to where they are.
+fn App.paste_files(mut a: App, paths: Vec<str>) needs { World } {
+    let links: Vec<str> = []
+    for path in paths {
+        if !is_picture(path) { links.push("[${std.text.replace(leaf(path), "]", "")}](${file_link(path)})"); continue }
+        links.push(try { copy_picture(a.library.root, a.name, path)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't copy ${leaf(path)}: $kind"; continue } })
+    }
+    if links.len() > 0 { a.put_in(links) }
+}
+
+fn App.put_in(mut a: App, links: Vec<str>) needs { World } {
+    if a.outline.selecting() { let end = a.outline.at; a.outline.go(end, a.outline.rows[end].text.len()) }
+    let rows: Vec<Row> = [Row { id: 0, text: l.clone(), mark: if a.row().plain() { .Plain } else { .Bullet } } for l in links]
+    a.outline.paste(move rows)
+    let here = a.outline.at
+    let end = a.outline.rows[here].text.len()
+    a.outline.go(here, end)
+    a.measure_pictures()
+    a.sync()
+}
+
+/// Finds out how big this note's pictures are. Only files that changed are read again.
+fn App.measure_pictures(mut a: App) needs { World } {
+    let files: Vec<str> = []
+    for r in a.outline.rows {
+        if !r.text.contains("](") || !r.text.contains("![") { continue }
+        for place in pictures_in(r.text, read_inline(r.text, .None)) { if picture_file(a.library.root, a.name, place) is .Some(f) && !files.contains(f) { files.push(move f) } }
+    }
+    if files.len() > 0 && a.pictures.measure(files) { a.lay_out() }
+}
+
+/// The pictures on the page and a screenful around it, nearest to the middle first.
+pub fn App.near_pictures(a: App) -> Vec<OnPage> {
+    let view = a.view_h()
+    let found: Vec<(u64, OnPage)> = []
+    for r in a.page.rows {
+        for s in r.pictures {
+            if s.y > a.scroll + 2.0 * view || s.y + s.h < a.scroll - view { continue }
+            if picture_file(a.library.root, a.name, s.place) is .Some(f) { found.push(((s.y + s.h / 2.0 - a.scroll - view / 2.0).abs().to_u64(), OnPage { file: f, width: a.room_for(r.left) })) }
+        }
+    }
+    found.sort_by { (x: (u64, OnPage), y: (u64, OnPage)) -> Ordering => x.0.cmp(y.0) }
+    [p.clone() for (_, p) in found]
+}
+
+/// How wide a picture can be in a row whose text starts at `left`.
+fn App.room_for(a: App, left: f32) -> f32 { std.num.max(60.0, a.page.left + a.page.width - left) }
+
+// The mouse
+
+fn App.press_mouse(mut a: App, x: f32, y: f32, mods: ui.Mods, ns: u64) needs { World } {
+    a.x = x
+    a.y = y
+    a.suggest = .None
+    a.aim = .None
+    let spot = a.page.hit(a.outline, x, y + a.scroll)
+    match spot {
+        .Text { i, at } => a.press_text(i, at, x, mods.shift, ns)
+        // Words that are open for editing are only words, unless you hold Cmd.
+        .Link { i, n, at } => if mods.shift || (!mods.cmd && a.is_open(i, n)) { a.press_text(i, at, x, mods.shift, ns) } else { a.hold = .Press(spot) }
+        .Bullet { .. } | .Picture { .. } => a.hold = .Press(spot)
+        .Arrow(i) => { a.outline.toggle_fold(i); a.sync(); a.look_under() }
+        .Check(i) => { a.outline.check(i); a.lay_out() }
+        .Title => a.run(.Rename)
+        .Crumb(n) => { let id = a.page.crumbs[n].id; a.outline.zoom_to(id); a.sync() }
+        .Mention(n) => { let (name, line) = (a.mentions[n].name.clone(), a.mentions[n].line); a.open(name); a.go_to_line(line) }
+        .Nothing => if y + a.scroll >= a.page.end && a.page.rows.len() > 0 {
+            let i = a.page.rows[a.page.rows.len() - 1].i
+            let end = a.outline.rows[i].text.len()
+            a.outline.go(i, end)
+            a.sync()
+        }
+    }
+}
+
+/// Whether a link shows its Markdown, because the caret is in it.
+fn App.is_open(a: App, i: u64, n: u64) -> bool {
+    let .Some(k) = a.page.find(i) else { return false }
+    let look = a.page.rows[k].look
+    let from = look.links[n].from
+    for p in look.pieces { if p.from == from { return !p.hidden && p.look.mark } }
+    false
+}
+
+fn App.press_text(mut a: App, i: u64, at: u64, x: f32, shift: bool, ns: u64) {
+    if shift && (i != a.outline.at || a.outline.selecting()) {
+        let start = a.outline.from ?? a.outline.at
+        a.outline.select(start, i)
+        a.hold = .Rows
+        a.sync()
+        return
+    }
+    if i != a.outline.at || a.outline.selecting() { a.outline.go(i, at); a.sync() }
+    a.field.press(at, x, shift, ns)
+    a.outline.caret = a.field.selection.caret
+    a.outline.typing = false
+    a.hold = .Text
+    a.lay_out()
+}
+
+fn App.move_to(mut a: App, x: f32, y: f32, mut cmds: ui.Cmds<Msg>) {
+    let far = (x - a.x).abs() + (y - a.y).abs()
+    match a.hold {
+        .Nothing => { a.x = x; a.y = y; a.look_under(); return }
+        // A few points of give, so a click with a shaky hand is still a click.
+        .Press(spot) => {
+            if far < 5.0 { return }
+            if spot is .Bullet(i) {
+                // Dragging one of several selected rows takes them all.
+                let (first, end) = a.outline.chosen()
+                if !a.outline.selecting() || i < first || i >= end { a.outline.select(i, i); a.sync() }
+                a.hold = .Carry
+            } else if spot is .Link { i, at, .. } { let (from, _) = (a.x, a.y); a.press_text(i, at, from, false, 0) }
+            else { return }
+        }
+        _ => {}
+    }
+    a.x = x
+    a.y = y
+    a.drag()
+    if a.near_edge() != 0.0 { cmds.after(std.time.millis(16), .Glide) }
+}
+
+/// What dragging does, wherever the mouse is now.
+fn App.drag(mut a: App) {
+    let y = a.y + a.scroll
+    match a.hold {
+        .Text => {
+            let k = a.page.row_at(y)
+            let i = a.page.rows[k].i
+            if i == a.outline.at && y > HEAD - 30.0 && y < a.page.end + 30.0 {
+                a.field.drag(a.page.nearest(k, a.x, y))
+                a.outline.caret = a.field.selection.caret
+                a.lay_out()
+            } else if i != a.outline.at {
+                // Out of the row, so from here on it's whole rows that get selected.
+                let here = a.outline.at
+                a.outline.select(here, i)
+                a.hold = .Rows
+                a.sync()
+            }
+        }
+        .Rows => { let i = a.page.rows[a.page.row_at(y)].i; if i != a.outline.at { let start = a.outline.from ?? i; a.outline.select(start, i); a.sync() } }
+        .Carry => a.landing = .Some(a.page.landing(a.outline, a.x, y))
+        _ => {}
+    }
+}
+
+/// How fast to scroll while the mouse is held near the top or bottom. Up is below zero.
+fn App.near_edge(a: App) -> f32 {
+    if !(a.hold is .Text | .Rows | .Carry) { return 0.0 }
+    let past = std.num.min(0.0, a.y - NEAR_EDGE) + std.num.max(0.0, a.y - (a.view_h() - NEAR_EDGE))
+    std.num.clamp(past / 4.0, -24.0, 24.0)
+}
+
+fn App.glide(mut a: App, mut cmds: ui.Cmds<Msg>) {
+    let by = a.near_edge()
+    let was = a.scroll
+    if by == 0.0 { return }
+    a.scroll_by(by)
+    if a.scroll == was { return }
+    a.drag()
+    cmds.after(std.time.millis(16), .Glide)
+}
+
+fn App.release(mut a: App) needs { World } {
+    let hold = a.hold
+    a.hold = .Nothing
+    match hold {
+        .Text => a.field.release()
+        .Carry => if a.landing is .Some(l) { a.outline.drop(l.to, l.depth); a.sync() }
+        .Press(.Bullet(i)) => { let id = a.outline.rows[i].id; a.outline.zoom_to(.Some(id)); a.sync() }
+        .Press(.Picture { i, .. }) => { let end = a.outline.rows[i].text.len(); a.outline.go(i, end); a.sync() }
+        .Press(.Link { i, n, .. }) => {
+            let links = read_inline(a.outline.rows[i].text, .None).links
+            if n < links.len() { let to = links[n].target.clone(); a.follow_link(to) }
+        }
+        _ => {}
+    }
+    a.landing = .None
+    a.look_under()
+}
+
+fn App.look_under(mut a: App) { a.hover = if a.x < 0.0 { .Nothing } else { a.page.hit(a.outline, a.x, a.y + a.scroll) } }
+
+/// A hand over what can be clicked, and an I-beam over text.
+pub fn App.cursor(a: App) -> ui.PointerCursor {
+    if a.hold is .Text { return .Text }
+    if !(a.hold is .Nothing) { return .Default }
+    match a.hover {
+        .Text { .. } => .Text
+        .Link { i, n, .. } => if a.is_open(i, n) { .Text } else { .Pointer }
+        .Nothing => .Default
+        _ => .Pointer
+    }
+}
+
+// Keeping it all in step
+
+pub fn App.row(a: App) -> view Row { a.outline.rows[a.outline.at] }
+
+pub fn App.page_x(a: App) -> f32 { if a.hidden { 0.0 } else { a.sidebar.width } }
+fn App.view_h(a: App) -> f32 { a.h - STRIP }
+
+/// Puts the outline's current row and caret into the text field.
+fn App.sync(mut a: App) {
+    let text = a.row().text.clone()
+    let caret = a.outline.caret
+    a.field.set(text)
+    // This snaps to whole letters and emoji, which can be several characters long.
+    a.field.select(caret, caret)
+    a.outline.caret = a.field.selection.caret
+    a.follow()
+}
+
+/// The same after a change that leaves the text alone, so what's selected in it stays selected.
+fn App.sync_marks(mut a: App) { if a.outline.selecting() { a.sync() } else { a.follow() } }
+
+/// Copies what just happened in the text field into the outline.
+fn App.take_text(mut a: App, was: str, new_step: bool) {
+    let caret = a.field.selection.caret
+    if a.field.value == was { a.outline.caret = caret; a.outline.typing = false; return }
+    let text = a.field.value.clone()
+    a.outline.type_text(move text, caret, new_step)
+}
+
+pub fn App.lay_out(mut a: App) {
+    let f = a.field
+    let composing = f.marked_line.len() > 0
+    let sel = if composing { f.marked } else { f.selection }
+    let near: Option<Near> = if a.outline.selecting() { .None } else { .Some(Near { from: sel.start(), to: sel.end() }) }
+    let typed = if composing { f.marked_line.clone() } else { f.value.clone() }
+    let s = Setting { title: title_of(a.name).to_owned(), typed: move typed, near, count: a.mentions.len(), widths: a.widths.clone(), w: a.w - a.page_x(), h: a.view_h() }
+    a.page = arrange(a.outline, s, { place, room => if picture_file(a.library.root, a.name, place) is .Some(f) { .Some(a.pictures.shown(f, room)) } else { .None } })
+}
+
+/// Letters in this note that we haven't measured yet.
+pub fn App.strangers(a: App) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in a.outline.rows {
+        let i: u64 = 0
+        while i < r.text.len() {
+            let next = r.text.next_grapheme(i)
+            if next > i + 1 && !a.widths.odd.contains_str(r.text[i..next]) && !out.contains(r.text[i..next].clone()) { out.push(r.text[i..next].clone()) }
+            i = next
+        }
+    }
+    out
+}
+
+/// Lays the page out again and scrolls to the caret, if it's out of sight.
+fn App.follow(mut a: App) {
+    a.lay_out()
+    if !(a.hold is .Nothing) { return }
+    let .Some(k) = a.page.find(a.outline.at) else { return }
+    let (_, y, h) = a.page.caret(k, a.caret())
+    // The first row brings the title with it.
+    let top = if k == 0 && y < HEAD + 40.0 { 0.0 } else { y - NEAR_EDGE }
+    if top < a.scroll { a.scroll = top }
+    if y + h + NEAR_EDGE > a.scroll + a.view_h() { a.scroll = y + h + NEAR_EDGE - a.view_h() }
+    a.scroll_by(0.0)
+}
+
+/// Where the caret is drawn, counting unfinished input.
+pub fn App.caret(a: App) -> u64 { if a.field.marked_line.len() > 0 { a.field.clause.caret } else { a.outline.caret } }
+
+fn App.scroll_by(mut a: App, dy: f32) { a.scroll = std.num.clamp(a.scroll + dy, 0.0, std.num.max(0.0, a.page.height - a.view_h())) }

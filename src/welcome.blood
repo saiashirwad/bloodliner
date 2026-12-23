@@ -1,0 +1,50 @@
+/// The notes a new folder starts with. They show what the app does by doing it.
+namespace bloodliner
+
+const WELCOME: str = """
+- Welcome to Bloodliner. This is an outline: everything is a row, and rows can hold other rows.
+  - **Enter** makes a new row, **Tab** tucks it under the one above, and **Shift-Tab** brings it back out
+  - Click a bullet to look at just that row, and the arrow next to it to fold it away
+  - Drag a bullet to move a row with everything in it
+- [ ] Try selecting a few rows: press **Esc**, then **Shift-Down**
+- [ ] Then move them with **Option-Up** and **Option-Down**
+- [x] Cmd-Enter turns a row into a to-do, and checks it off
+- Write [[ to link to another note, like [[Keyboard shortcuts]]
+  - Links go both ways: at the bottom of a note you see everything that links to it
+  - Web links work too: [Blood](https://blood-lang.org), the language this is written in
+- *Italic*, **bold**, `code`, ~~gone~~ and ==important==, all plain Markdown
+- **Cmd-K** finds any note, any words in any note, and anything the app can do
+- Your notes are ordinary files in a folder, so any other app can read them. #plain-files
+"""
+
+const SHORTCUTS: str = """
+- # Writing
+  - Enter: new row
+  - Tab, Shift-Tab: one level in or out
+  - Option-Up, Option-Down: move the row
+  - Cmd-Enter: to do, then done, then neither
+  - Cmd-B, Cmd-I, Cmd-E: bold, italic, code
+  - Backspace at the start: join the row above
+- # Selecting rows
+  - Esc: select the row, or go back to its text
+  - Shift-Up, Shift-Down: select more
+  - Cmd-A: all the text, then the row, then every row
+  - Cmd-C, Cmd-X, Cmd-V: copy, cut and paste whole rows
+- # Getting around
+  - Cmd-K: find anything
+  - Cmd-N: new note
+  - Cmd-D: today's note
+  - Cmd-O: follow the link at the caret
+  - Cmd-[ and Cmd-]: back and forward
+  - Cmd-period, Cmd-comma: look at just this row, or step back out
+  - Cmd-Up, Cmd-Down: fold and unfold
+  - Cmd-backslash: hide the sidebar
+- Back to [[Welcome]]
+"""
+
+pub fn write_welcome(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(root)?
+    let l = Library { root: root.clone() }
+    l.save("Welcome", WELCOME)?
+    l.save("Keyboard shortcuts", SHORTCUTS)?
+}
