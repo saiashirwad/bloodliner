@@ -521,7 +521,7 @@ pub fn Library.rename(mut l: Library, from: str, to: str, folder: bool) needs { 
         write_file(file, next.notes[i].text)?
         next.notes[i].stamp = stamp_of(file)?
     }
-    let folders: Vec<str> = [if folder && f == from { to.clone() } else { new_name(f, from, to, folder) ?? f.clone() } for f in l.folders]
+    let folders: Vec<str> = if folder { [if f == from { to.clone() } else { new_name(f, from, to, true) ?? f.clone() } for f in l.folders] } else { l.folders.clone() }
     l.notes = move next.notes
     l.folders = move folders
     l.sort()

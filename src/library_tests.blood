@@ -472,3 +472,14 @@ test "a huge folder is only read up to the limit" {
         }
     }
 }
+
+test "renaming a note leaves a folder with the same name alone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/n/Plan")?
+        let l = Library { root: "/n" }
+        l.save("Plan", "- a\n")?
+        l.save("Plan/Old", "- b\n")?
+        l.rename("Plan", "Ideas", false)?
+        assert l.folders == ["Plan"] && l.find("Plan/Old") is .Some(_) && l.find("Ideas") is .Some(_)
+    }
+}
