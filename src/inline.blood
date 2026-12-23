@@ -170,14 +170,17 @@ fn Inline.web_link(mut o: Inline, text: str, start: u64, i: u64, to: u64, look: 
         end += 1
     }
     if end == to || end == mid + 2 { return i }
-    let place = text[mid + 2..end].clone()
+    // There can be a title after the address, as in [this](Plan.md "My plan").
+    let stop = end
+    if text.byte(end - 1) == '"' && find(text, " \"", mid + 3, end - 1) is .Some(k) { stop = k }
+    let place = text[mid + 2..stop].clone()
     let web = place.contains("://") || place.starts_with("mailto:")
     let showing = touches(near, i, end + 1)
     o.put(start, i, look)
     o.mark(i, open + 1, look, showing)
     o.read(text, open + 1, mid, Look { link: true, ..look }, near)
     o.mark(mid, end + 1, look, showing)
-    o.links.push(Link { from: i, to: end + 1, place: Near { from: mid + 2, to: end }, target: if web { .Web(move place) } else { .Note(move place) } })
+    o.links.push(Link { from: i, to: end + 1, place: Near { from: mid + 2, to: stop }, target: if web { .Web(move place) } else { .Note(move place) } })
     end + 1
 }
 

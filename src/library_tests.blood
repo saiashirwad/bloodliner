@@ -483,3 +483,14 @@ test "renaming a note leaves a folder with the same name alone" {
         assert l.folders == ["Plan"] && l.find("Plan/Old") is .Some(_) && l.find("Ideas") is .Some(_)
     }
 }
+
+test "a link can have a title" {
+    provide { std.sys.MemFs } {
+        let l = Library { root: "/n" }
+        l.put("Plan", "", Stamp {})
+        l.put("Home", "[a](Plan.md \"My (plan)\") [b](Plan.md)\n", Stamp {})
+        assert l.resolve(l.notes[l.find("Home") ?? 9].links[0].to, "Home") == l.find("Plan")
+        let next = l.moved([(l.find("Plan") ?? 9, "Big idea")])
+        assert next.notes[next.find("Home") ?? 9].text == "[a](Big%20idea.md \"My (plan)\") [b](Big%20idea.md)\n"
+    }
+}
