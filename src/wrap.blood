@@ -1,0 +1,185 @@
+/// Where a row's text goes once it wraps: its lines, what to draw on each, and where the caret can be.
+/// Lines end where macOS would end them. `wrap_tests.blood` checks that against a recorded table.
+namespace bloodliner
+
+/// How wide letters are, as a share of the text size. In this typeface they're all the same, except
+/// for the ones it borrows from others: Chinese, emoji and so on. Those get measured one by one.
+pub struct Widths { letter: f32 = 0.6, odd: Map<str, f32> = Map.new() }
+
+pub fn Widths.of(w: Widths, letter: str) -> f32 {
+    if w.odd.lookup(letter) is .Some(known) { return known }
+    // Until it's been measured, a fair guess.
+    if letter.len() >= 3 && kind(std.text.decode_char(letter, 0).c) is .Wide | .WideOpen { 1.0 } else { w.letter }
+}
+
+/// A place the caret can be: before the character at byte `at`.
+@derive(Copy)
+pub struct Stop { at: u64, line: u64, x: f32 }
+
+/// A stretch of one line that's drawn in one go.
+@derive(Copy)
+pub struct Run { from: u64, to: u64, line: u64, x: f32, w: f32, look: Look }
+
+pub struct Flow {
+    /// How far the text reaches on each line, not counting the spaces at its end.
+    lines: Vec<f32> = []
+    runs: Vec<Run> = []
+    stops: Vec<Stop> = [Stop { at: 0, line: 0, x: 0.0 }]
+}
+
+@derive(Copy)
+struct Glyph { at: u64, to: u64, c: u32, w: f32, look: Look, hidden: bool }
+
+pub fn flow(text: str, pieces: Vec<Piece>, widths: Widths, size: f32, width: f32) -> Flow {
+    let g = glyphs(text, pieces, widths, size)
+    let f = Flow {}
+    let x: f32 = 0.0
+    let ink: f32 = 0.0
+    let i: u64 = 0
+    while i < g.len() {
+        let end = word_end(g, i)
+        let word: f32 = 0.0
+        for k in i..end { if !g[k].hidden { word += g[k].w } }
+        if x > 0.0 && x + word > width { f.turn(g[i].at, ink); x = 0.0; ink = 0.0 }
+        for k in i..end {
+            // Only a word too long for any line is broken between letters.
+            if word > width && x > 0.0 && x + g[k].w > width { f.turn(g[k].at, ink); x = 0.0 }
+            f.put(g[k], mut x, width)
+            ink = x
+        }
+        // Spaces never start a line. They hang off the end of it.
+        i = end
+        while i < g.len() && (g[i].hidden || g[i].c == ' ') { f.put(g[i], mut x, width); i += 1 }
+    }
+    f.lines.push(ink)
+    f
+}
+
+fn glyphs(text: str, pieces: Vec<Piece>, widths: Widths, size: f32) -> Vec<Glyph> {
+    let out: Vec<Glyph> = Vec.with_capacity(text.len())
+    for p in pieces {
+        let k = p.from
+        while k < p.to {
+            let b = text.byte(k)
+            let easy = b < 0x80 && (k + 1 >= text.len() || text.byte(k + 1) < 0x80)
+            let to = if easy { k + 1 } else { std.num.min(text.next_grapheme(k), p.to) }
+            let c: u32 = if b < 0x80 { b.to_u32() } else { std.text.decode_char(text, k).c }
+            let w = size * (if easy { widths.letter } else { widths.of(text[k..to]) })
+            out.push(Glyph { at: k, to, c, w, look: p.look, hidden: p.hidden })
+            k = to
+        }
+    }
+    out
+}
+
+/// Where the word starting at `i` ends: just after the last letter before a line may end.
+fn word_end(g: Vec<Glyph>, i: u64) -> u64 {
+    let k = i
+    while k < g.len() {
+        if g[k].hidden { k += 1; continue }
+        let next = k + 1
+        let spaced = false
+        while next < g.len() && (g[next].hidden || g[next].c == ' ') {
+            if !g[next].hidden { spaced = true }
+            next += 1
+        }
+        if next == g.len() || can_break(g[k].c, g[next].c, spaced) { return k + 1 }
+        k = next
+    }
+    k
+}
+
+/// Puts a letter on the current line. Hidden ones take up no room, but the caret can still be there.
+fn Flow.put(mut f: Flow, g: Glyph, mut x: f32, width: f32) {
+    let line = f.lines.len()
+    if !g.hidden {
+        let n = f.runs.len()
+        if n > 0 && f.runs[n - 1].line == line && f.runs[n - 1].to == g.at && f.runs[n - 1].look == g.look {
+            f.runs[n - 1].to = g.to
+            f.runs[n - 1].w += g.w
+        } else { f.runs.push(Run { from: g.at, to: g.to, line, x, w: g.w, look: g.look }) }
+        x += g.w
+    }
+    f.stops.push(Stop { at: g.to, line, x: std.num.min(x, std.num.max(width, g.w)) })
+}
+
+/// Starts a new line at byte `at`. The caret's place there moves down with it.
+fn Flow.turn(mut f: Flow, at: u64, ink: f32) {
+    f.lines.push(ink)
+    let last = f.stops.len() - 1
+    f.stops[last] = Stop { at, line: f.lines.len(), x: 0.0 }
+}
+
+/// Where the caret is drawn for byte `at`.
+pub fn Flow.find(f: Flow, at: u64) -> Stop {
+    let found = f.stops[0]
+    for s in f.stops { if s.at <= at { found = s } else { break } }
+    found
+}
+
+/// The caret position nearest to `x` on a line.
+pub fn Flow.nearest(f: Flow, line: u64, x: f32) -> u64 {
+    let best: u64 = 0
+    let gap: f32 = 1.0e9
+    for s in f.stops { if s.line == line && (s.x - x).abs() < gap { gap = (s.x - x).abs(); best = s.at } }
+    best
+}
+
+// Line breaking
+
+/// What a character does at the end of a line. The names say why, not which alphabet it's from.
+@derive(Copy, Eq)
+enum Kind {
+    Plain
+    /// Quotes and no-break spaces: glued on both sides.
+    Glue
+    /// Opening brackets and quotes: stay with what follows.
+    Open
+    /// Closing punctuation: stays with what came before.
+    Shut
+    /// The same, but the line may end right after it.
+    Stop
+    /// The line may end after it, and it may start a line only after a space.
+    Soft
+    Hyphen
+    Dash
+    Money
+    Percent
+    /// Chinese, Japanese, Korean and emoji: the line may end on either side.
+    Wide
+    WideOpen
+}
+
+fn kind(c: u32) -> Kind {
+    if c == '-' { return .Hyphen }
+    if c == '%' { return .Percent }
+    if c == '\'' || c == '"' || c == 0x2019 || c == 0xA0 { return .Glue }
+    if c == '(' || c == '[' || c == '{' || c == 0x201C || c == 0x2018 { return .Open }
+    if c == 0x300C || c == 0x300E || c == 0x3010 || c == 0xFF08 { return .WideOpen }
+    if c == '.' || c == ',' || c == ';' || c == ':' || c == ')' || c == ']' { return .Shut }
+    if c == '/' || c == '?' || c == '!' || c == '}' || c == 0x201D { return .Stop }
+    if c == 0x3001 || c == 0x3002 || c == 0x300D || c == 0x300F || c == 0x3011 || c == 0xFF09 { return .Stop }
+    if c == '|' || c == 0x2026 || c == 0x2013 || c == 0x30FC || c == 0x30C3 || c == 0x3063 { return .Soft }
+    if c == 0x2014 { return .Dash }
+    if c == '\\' || c == '+' || c == '$' || c == 0x20AC { return .Money }
+    if (c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xAC00 && c <= 0xD7A3) || c >= 0x1F000 { return .Wide }
+    .Plain
+}
+
+/// Whether a line may end between two characters, or between them and the spaces that part them.
+fn can_break(a: u32, b: u32, spaced: bool) -> bool {
+    let from = kind(a)
+    let to = kind(b)
+    if from is .Open | .WideOpen { return false }
+    if spaced { return !(to is .Shut | .Stop) }
+    if from is .Glue { return false }
+    match to {
+        .Glue | .Shut | .Stop | .Soft | .Hyphen => false
+        .Dash => !(from is .Dash)
+        .Wide => !(from is .Money)
+        .WideOpen => true
+        .Open | .Money => !(from is .Plain)
+        .Percent => !(from is .Plain | .Wide)
+        .Plain => from is .Stop | .Soft | .Dash | .Wide || (from is .Hyphen && !(b >= '0' && b <= '9'))
+    }
+}
