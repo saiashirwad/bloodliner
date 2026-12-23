@@ -64,7 +64,7 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
             if r.raw is .Some(raw) && raw.trim().len() == 0 && std.num.max(inside(open, columns(without_return(raw))), next) == r.depth { out.push(raw) }
             else {
                 if r.depth > next { out.push(within(open, r.depth)) }
-                if f.returns { out.push("\r") }
+                if returns(r, f) { out.push("\r") }
             }
             out.push("\n")
             foldable = false
@@ -72,7 +72,7 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
         }
         let line: str = ""
         if r.raw is .Some(raw) && !(foldable && raw.trim() == FOLDED) && read_line(without_return(raw), open).says(r, n) { line = raw.clone() }
-        else { line = new_line(r, n, open, f); if f.returns { line.push("\r") } }
+        else { line = new_line(r, n, open, f); if returns(r, f) { line.push("\r") } }
         let l = read_line(without_return(line), open)
         out.push(line)
         open.truncate(l.depth)
@@ -95,10 +95,13 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
     out
 }
 
+/// Whether a row's line ends in \r\n. One from the file ends the way it did, and a new one like most.
+fn returns(r: Row, f: Format) -> bool { if r.raw is .Some(raw) { raw.ends_with("\r") } else { f.returns } }
+
 /// The line that says a row is folded, as it was unless the row has moved in or out.
 fn fold_line(r: Row, me: Open, f: Format) -> str {
     if r.fold_line is .Some(was) && r.raw is .Some(raw) && read_line(without_return(raw), []).space == me.space { return was.clone() }
-    "${me.space}${std.text.repeat(" ", me.width)}$FOLDED${if f.returns { "\r" } else { "" }}"
+    "${me.space}${std.text.repeat(" ", me.width)}$FOLDED${if returns(r, f) { "\r" } else { "" }}"
 }
 
 /// Whether a line still says what a row says.
