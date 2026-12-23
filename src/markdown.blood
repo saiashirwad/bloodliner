@@ -3,9 +3,10 @@
 /// A line you didn't change is written back exactly as it was, so other apps can share the file.
 namespace bloodliner
 
-/// How a file is written, for the lines that are new.
+/// How a file is written, for the lines that are new. `ends` is whether the last line has a line
+/// break, and `half` whether it has only the \r of one.
 @derive(Eq, Show)
-pub struct Format { indent: str = "  ", bullet: str = "-", returns: bool = false, ends: bool = true }
+pub struct Format { indent: str = "  ", bullet: str = "-", returns: bool = false, ends: bool = true, half: bool = false }
 
 pub struct Note { rows: Vec<Row> = [], format: Format = Format {} }
 
@@ -19,11 +20,14 @@ struct Open { column: u64, width: u64, space: str }
 struct Line { depth: u64, column: u64, width: u64, space: str, mark: Mark, task: Task, text: str }
 
 pub fn read_note(text: str) -> Note {
-    let f = Format { ends: text.len() == 0 || text.ends_with("\n"), returns: text.contains("\r\n") }
+    let f = Format { ends: text.len() == 0 || text.ends_with("\n"), returns: text.contains("\r\n"), half: text.ends_with("\r") }
     let rows: Vec<Row> = []
     let open: Vec<Open> = []
     let learned = (false, false)
-    for raw in split_lines(text) {
+    let lines = split_lines(text)
+    // The last line gets the ending it's missing, for when it isn't last anymore.
+    if f.returns && !f.ends && !f.half { let last = lines.len() - 1; lines[last].push("\r") }
+    for raw in lines {
         let id = rows.len()
         let line = without_return(raw)
         if line.trim().len() == 0 { rows.push(Row { id, depth: inside(open, columns(line)), mark: .Plain, raw: .Some(raw.clone()) }); continue }
@@ -88,9 +92,7 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
     }
     if !f.ends && out.ends_with("\n") {
         let short = out[0..out.len() - 1].clone()
-        // Unless the file itself ended in half a line break.
-        let half = rows.len() > 0 && rows[rows.len() - 1].raw is .Some(raw) && raw.ends_with("\r")
-        if !half && short.ends_with("\r") { short = short[0..short.len() - 1].clone() }
+        if !f.half && short.ends_with("\r") { short = short[0..short.len() - 1].clone() }
         // An empty last line is only there because of its line break.
         if short.len() > 0 && !short.ends_with("\n") { out = move short }
     }

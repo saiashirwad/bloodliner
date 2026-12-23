@@ -150,3 +150,71 @@ test "a line in a file leads to its row" {
     assert [row_of_line(text, n) for n in 0..5u64] == [0, 0, 1, 1, 1]
     assert row_of_line("- a\r\n- b", 1) == 1 && row_of_line("", 0) == 0
 }
+
+/// Rows the way they look: how deep, what's in front, and the text.
+fn sketch(rows: Vec<Row>) -> str {
+    let numbers = Numbers {}
+    let out: Vec<str> = []
+    for r in rows {
+        let n = numbers.next(r)
+        let mark = match r.mark { .Bullet => "-", .Number { .. } => "$n.", .Plain => "=" }
+        let task = match r.task { .None => "", .Todo => "[ ]", .Done => "[x]" }
+        out.push("${r.depth}$mark$task${if r.folded { "+" } else { "" }}${r.text}")
+    }
+    std.text.join(out, "|")
+}
+
+test "lines are read as what they say" {
+    let cases = [
+        ("- a\n * b\n  + c\n", "0-a|1-b|2-c"), ("- a\n  - b\n - c\n- d\n", "0-a|1-b|1-c|0-d"), ("3. a\n4. b\n   - c\n", "0 3.a|0 4.b|1-c")
+        // Text lines up with the row it's in, and any space after that is part of it.
+        ("- a\n  b\n   c\n b\nd\n", "0-a|1=b|1= c|1=b|0=d"), ("1. a\n   b\n    c\n", "0 1.a|1=b|1= c"), ("  a\n", "0=  a")
+        // A tab goes to the next multiple of four.
+        ("- a\n\t- b\n    - c\n \t- d\n     - e\n", "0-a|1-b|1-c|1-d|2-e"), ("- [ ] a\n- [x] b\n- [X] c\n- [ ]\n- [x]\n- [x]d\n", "0-[ ]a|0-[x]b|0-[x]c|0-[ ]|0-[x]|0-[x]d")
+        ("-a\n1.b\n1) c\n-\n1.\n. a\n1234567890. d\n123456789. e\n", "0=-a|0=1.b|0=1) c|0-|0=1.|0=. a|0=1234567890. d|0 123456789.e")
+        ("\\- a\n\\1. b\n- \\[ ] c\n- \\d\n\\e\n\\\\- f\n", "0=- a|0=1. b|0-[ ] c|0-\\d|0=\\e|0=\\- f")
+        // A blank line is as deep as what follows it, or as deep as its spaces say.
+        ("- a\n\n  - b\n\n- c\n   \n", "0-a|1=|1-b|0=|0-c|1="), ("- a\n  collapsed:: true\n  - b\n", "0-+a|1-b")
+    ]
+    for (text, want) in cases {
+        let got = sketch(read_note(text).rows)
+        assert got == std.text.replace(want, "0 ", "0")
+    }
+}
+
+test "new rows are written the way the file is" {
+    let cases = [
+        ("* a\n\t* b\n", "* a\n\t* b\n\t\t* new\n"), ("+ a\n    + b\n", "+ a\n    + b\n        + new\n"), ("- a\r\n - b\r\n", "- a\r\n - b\r\n   - new\r\n")
+        ("- a\n- b", "- a\n- b\n  - new"), ("- a\r\n- b", "- a\r\n- b\r\n  - new"), ("1. a\n", "1. a\n   - new\n"), ("- a\n  * b\n", "- a\n  * b\n    - new\n")
+        ("- a\n    - b\n- c\n", "- a\n    - b\n- c\n    - new\n")
+    ]
+    for (text, want) in cases {
+        let note = read_note(text)
+        let depth = note.rows[note.rows.len() - 1].depth + 1
+        note.rows.push(Row { id: 99, depth, text: "new" })
+        let got = write_note(note.rows, note.format)
+        assert got == want
+    }
+}
+
+test "emptying the only row of a file keeps the row" {
+    let note = read_note("a")
+    note.rows[0].text = ""
+    assert write_note(note.rows, note.format) == "\n"
+}
+
+test "text from other apps becomes rows" {
+    let cases = [
+        ("• a\n\t• b\n\n\t\t◦ c\n", "0-a|1-b|2-◦ c"), ("1. a\n2. b\n  - [x] c\n", "01.a|02.b|1-[x]c"), ("  a\n  b\nc\n", "0-a|0-b|0-c")
+        ("- a\r\n  collapsed:: true\r\n  - b\r\n", "0-+a|1-b"), ("one\n two\n", "0-one|1-two"), ("", "")
+    ]
+    for (text, want) in cases { assert sketch(rows_from_text(text)) == want }
+}
+
+test "copied rows start at the edge, whatever level they were on" {
+    let o = Outline.from_markdown("- a\n  - b\n    - [x] c\n  1. d\n- e\n")
+    o.select(1, 3)
+    assert o.copied() == "- b\n  - [x] c\n1. d\n"
+    o.select(2, 4)
+    assert o.copied() == "- [x] c\n1. d\n- e\n"
+}

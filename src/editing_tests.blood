@@ -145,9 +145,23 @@ fn harm_done(a: Outline, what: str, b: Outline) -> str {
     if is_one("indent outdent set_mark cycle_task check toggle_fold fold zoom select pick up reach", word) {
         if all_text(a) != all_text(b) { return "it changed what's written" }
     }
+    if a.rows != b.rows && b.rev <= a.rev { return "it won't be saved" }
+    let edits = !is_one("type fold toggle_fold zoom pick undo redo", word)
+    if edits && a.rows != b.rows && b.past.len() <= a.past.len() { return "it can't be undone" }
     if is_one("shove drop", word) {
+        if a.rows == b.rows && a.past.len() != b.past.len() { return "undo would do nothing" }
         if a.rows.len() != b.rows.len() { return "moving changed how many rows there are" }
         for r in a.rows { if text_of(b, r.id) != .Some(r.text.clone()) { return "moving changed a row" } }
+    }
+    if is_one("cycle_task set_mark", word) {
+        let start = a.from ?? a.at
+        let (first, last) = (std.num.min(start, a.at), std.num.max(start, a.at))
+        for i in a.visible() {
+            let same = a.rows[i].mark == b.rows[i].mark && a.rows[i].task == b.rows[i].task
+            if (i < first || i > last) && !same { return "it changed a row that wasn't chosen" }
+            if i > first && i <= last && word == "cycle_task" && b.rows[i].task != b.rows[first].task { return "the tasks don't follow the first" }
+            if i > first && i <= last && word == "set_mark" && b.rows[i].mark != b.rows[first].mark && a.page() != .Some(first) { return "the marks don't follow the first" }
+        }
     }
     if is_one("type autoformat", word) {
         let (was, now) = (numbers_of(a.rows), numbers_of(b.rows))
