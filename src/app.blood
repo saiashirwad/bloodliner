@@ -745,10 +745,12 @@ fn App.paste(mut a: App, from: str) {
     if text.len() == 0 { return }
     let lines: u64 = 0
     for l in split_lines(text) { if l.trim().len() > 0 { lines += 1 } }
-    if text == a.copied { let note = read_note(text); a.outline.paste(move note.rows); a.sync(); return }
-    if lines > 1 || a.outline.selecting() {
-        // Among plain text, what you paste stays plain text too.
-        if a.row().plain() { let note = read_note(text); a.outline.paste(move note.rows) } else { a.outline.paste(rows_from_text(text)) }
+    let selecting = a.outline.selecting()
+    if text == a.copied || lines > 1 || selecting {
+        // Our own rows come back as they were. Among plain text, what you paste stays plain text too.
+        if text == a.copied || a.row().plain() { let note = read_note(text); a.outline.paste(move note.rows) } else { a.outline.paste(rows_from_text(text)) }
+        // Someone who was typing can go on after what they pasted.
+        if !selecting { let last = a.outline.at; a.outline.go(last, a.outline.rows[last].text.len()) }
         a.sync()
         return
     }

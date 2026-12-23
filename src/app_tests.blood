@@ -578,7 +578,7 @@ test "selecting rows with Shift, then moving, copying, pasting and deleting them
         b.key(.Backspace)
         assert b.rows() == "- a\n- e\n" && b.here() == "e"
         b.cmd('v')
-        assert b.rows() == "- a\n- e\n- b\n  - c\n- d\n" && b.stage.app.outline.chosen() == (2, 5)
+        assert b.rows() == "- a\n- e\n- b\n  - c\n- d\n" && b.here() == "d"
         b.cmd('z'); b.cmd('z'); b.cmd('z')
         b.key(.Escape)
         b.wait(400)
@@ -992,6 +992,21 @@ test "renaming another note leaves a new one that has no file yet alone" {
         b.wait(2500)
         b.stage.app.rename("Ideas", "Ideas 2", false)
         assert b.here() == "a"
+    }
+}
+
+test "after pasting several lines you can go on typing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.clip = "- b\n  - c\n"
+        b.cmd('v')
+        b.say("!")
+        assert b.rows() == "- a\n- b\n  - c!\n"
+        // With rows selected, what's pasted is selected too.
+        b.key(.Escape)
+        b.cmd('v')
+        assert b.stage.app.outline.chosen() == (3, 5) && b.stage.app.outline.selecting()
     }
 }
 
