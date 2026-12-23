@@ -130,3 +130,12 @@ test "changing a line keeps the ending it had" {
     note.rows[1].text = "B"
     assert write_note(note.rows, note.format) == "A\nB\r\nc\n"
 }
+
+test "a blank row at the end of a file without a last line break is kept" {
+    for text in ["a", "a\r\nb"] {
+        let note = read_note(text)
+        let count = note.rows.len()
+        note.rows.push(Row { id: 9, mark: .Plain })
+        assert read_note(write_note(note.rows, note.format)).rows.len() == count + 1
+    }
+}

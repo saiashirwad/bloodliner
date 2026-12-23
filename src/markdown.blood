@@ -87,10 +87,12 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
         }
     }
     if !f.ends && out.ends_with("\n") {
-        out = out[0..out.len() - 1].clone()
+        let short = out[0..out.len() - 1].clone()
         // Unless the file itself ended in half a line break.
         let half = rows.len() > 0 && rows[rows.len() - 1].raw is .Some(raw) && raw.ends_with("\r")
-        if !half && out.ends_with("\r") { out = out[0..out.len() - 1].clone() }
+        if !half && short.ends_with("\r") { short = short[0..short.len() - 1].clone() }
+        // An empty last line is only there because of its line break.
+        if short.len() > 0 && !short.ends_with("\n") { out = move short }
     }
     out
 }
