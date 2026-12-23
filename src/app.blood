@@ -110,6 +110,8 @@ pub struct App {
     landing: Option<Landing> = .None
     /// The block of code you just copied, by id, until the mouse goes somewhere else.
     copied_code: Option<u64> = .None
+    /// The row and the place in it where you pressed Esc, to go back there.
+    left: Option<(u64, u64)> = .None
     /// Where Up and Down aim, so passing a short row doesn't lose your place.
     aim: Option<f32> = .None
     sidebar: Sidebar = Sidebar {}
@@ -730,11 +732,20 @@ fn App.press_code(mut a: App, key: ui.KeyIn, mods: ui.Mods) -> bool {
     true
 }
 
+/// Esc selects the row, and Esc again goes back to where you were in it.
+fn App.toggle_select(mut a: App) {
+    let here = a.outline.at
+    let id = a.outline.rows[here].id
+    if !a.outline.selecting() { a.left = .Some((id, a.outline.caret)); a.outline.toggle_select(); return }
+    a.outline.toggle_select()
+    if a.left is .Some((row, caret)) && row == id && caret <= a.outline.rows[here].text.len() { a.outline.go(here, caret) }
+}
+
 /// Keys that do the same thing whether you're typing or have rows selected.
 fn App.press_anywhere(mut a: App, key: ui.KeyIn, mods: ui.Mods) -> bool {
     let shove = mods.opt || (mods.cmd && mods.shift)
     match key {
-        .Escape => a.outline.toggle_select()
+        .Escape => a.toggle_select()
         .Tab if mods.shift => a.outline.outdent()
         .Tab => a.outline.indent()
         .Up if shove => a.outline.shove(false)
@@ -756,7 +767,7 @@ fn App.press_rows(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
         .Down => a.outline.select_next(true)
         .Left => a.outline.fold(true)
         .Right => a.outline.fold(false)
-        .Enter => a.outline.toggle_select()
+        .Enter => a.toggle_select()
         .Backspace | .Delete => a.outline.delete()
         .Char(ch) if mods.cmd && ch == 'a' => a.outline.select_all()
         .Char(ch) if mods.cmd && ch == 'c' => a.copy_rows()
