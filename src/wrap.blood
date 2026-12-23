@@ -34,6 +34,7 @@ struct Glyph { at: u64, to: u64, c: u32, w: f32, look: Look, hidden: bool }
 pub fn flow(text: str, pieces: Vec<Piece>, widths: Widths, size: f32, width: f32) -> Flow {
     let g = glyphs(text, pieces, widths, size)
     let f = Flow {}
+    f.stops.reserve(g.len())
     let x: f32 = 0.0
     let ink: f32 = 0.0
     let i: u64 = 0
@@ -165,6 +166,8 @@ enum Kind {
 }
 
 fn kind(c: u32) -> Kind {
+    // Nearly everything is a letter, so that's settled first.
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return .Plain }
     if c == '-' { return .Hyphen }
     if c == '%' { return .Percent }
     if c == '\'' || c == '"' || c == 0x2019 || c == 0xA0 { return .Glue }
