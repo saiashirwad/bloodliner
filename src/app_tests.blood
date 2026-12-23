@@ -1010,3 +1010,19 @@ test "after pasting several lines you can go on typing" {
     }
 }
 
+test "Page Down and Page Up look further without moving the caret" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        let text = ""
+        for i in 0..200u64 { text.push("- row $i\n") }
+        put("Plan", text)?
+        let b = Bench.open("Plan")?
+        b.key(.PageDown)
+        let once = b.stage.app.scroll
+        assert once > 500.0 && once < b.stage.app.view_h() && b.here() == "row 0"
+        b.key(.PageDown)
+        b.key(.PageUp)
+        assert b.stage.app.scroll == once
+        b.say("!")
+        assert b.stage.app.scroll == 0.0 && b.here() == "row 0!"
+    }
+}

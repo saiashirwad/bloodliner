@@ -579,6 +579,8 @@ fn App.press(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { World } {
     if Command.from_key(key, mods) is .Some(command) { a.run(command); return }
     // What's selected stays selected, because that's what gets pasted over.
     if key is .Char(ch) && ch == 'v' && mods.cmd { a.errand = .Some(.Paste); return }
+    // Looking further doesn't move the caret, and typing comes back to it.
+    if key is .PageUp | .PageDown { let far = a.view_h() - 2.0 * NEAR_EDGE; a.scroll_by(if key is .PageDown { far } else { 0.0 - far }); return }
     if a.press_anywhere(key, mods) { if key is .Tab | .Up | .Down { a.sync_marks() } else { a.sync() } }
     else if a.outline.selecting() { a.press_rows(key, mods); a.sync() }
     else if (key is .Up | .Down) && !mods.cmd && !mods.opt { a.press_line(key is .Down, mods.shift, aim) }
@@ -682,7 +684,7 @@ fn App.press_row(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
 /// The keys the app handles itself. Letters and input methods go through the text field.
 pub fn ours(key: ui.KeyIn, mods: ui.Mods) -> bool {
     match key {
-        .Enter | .Tab | .Up | .Down | .Escape => true
+        .Enter | .Tab | .Up | .Down | .Escape | .PageUp | .PageDown => true
         _ => Command.from_key(key, mods) is .Some(_) || !(ui.edit_key(key, mods) is .Pass)
     }
 }
