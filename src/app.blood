@@ -937,12 +937,13 @@ fn is_ascii(text: str) -> bool {
 /// Letters in this note that we haven't measured yet.
 pub fn App.strangers(a: App) -> Vec<str> {
     let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
     for r in a.outline.rows {
         if is_ascii(r.text) { continue }
         let i: u64 = 0
         while i < r.text.len() {
             let next = r.text.next_grapheme(i)
-            if next > i + 1 && !a.widths.odd.contains_str(r.text[i..next]) && !out.contains(r.text[i..next].clone()) { out.push(r.text[i..next].clone()) }
+            if next > i + 1 && !a.widths.odd.contains_str(r.text[i..next]) && seen.insert_str_view(r.text[i..next]) { out.push(r.text[i..next].clone()) }
             i = next
         }
     }
