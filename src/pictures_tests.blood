@@ -1,0 +1,205 @@
+namespace bloodliner
+
+/// Two bytes, then four, the low one first.
+fn two(mut out: Vec<u8>, n: u64) { out.push((n % 256).to_u8()); out.push((n / 256 % 256).to_u8()) }
+fn four(mut out: Vec<u8>, n: u64) { two(mut out, n % 65536); two(mut out, n / 65536) }
+
+/// A TIFF with these pixels, red green blue. `turn` is how it's lying, 1 to 8, as cameras write it.
+fn tiff(w: u64, h: u64, turn: u64, colors: Vec<u8>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    two(mut out, 0x4949)
+    two(mut out, 42)
+    four(mut out, 8)
+    let tags = [(256u64, w), (257, h), (258, 8), (259, 1), (262, 2), (273, 158), (274, turn), (277, 3), (278, h), (279, w * h * 3), (284, 1), (339, 1)]
+    two(mut out, tags.len)
+    for t in tags {
+        two(mut out, t.0)
+        // The first one is three numbers, which don't fit here. It says where they are.
+        let many = t.0 == 258
+        let long = t.0 == 273 || t.0 == 279
+        two(mut out, if long { 4 } else { 3 })
+        four(mut out, if many { 3 } else { 1 })
+        four(mut out, if many { 158 + w * h * 3 } else { t.1 })
+    }
+    four(mut out, 0)
+    while out.len() < 158 { out.push(0) }
+    for c in colors { out.push(c) }
+    for _ in 0..3u64 { two(mut out, 8) }
+    out
+}
+
+/// Which pixel of a picture lying like `turn` ends up at x, y.
+fn turned(w: u64, h: u64, turn: u64, x: u64, y: u64) -> (u64, u64) {
+    match turn {
+        1 => (x, y)
+        2 => (w - 1 - x, y)
+        3 => (w - 1 - x, h - 1 - y)
+        4 => (x, h - 1 - y)
+        5 => (y, x)
+        6 => (y, h - 1 - x)
+        7 => (w - 1 - y, h - 1 - x)
+        _ => (w - 1 - y, x)
+    }
+}
+
+fn some_colors(mut random: std.Tape, w: u64, h: u64) -> Vec<u8> {
+    [if random.pick(2) == 0 { 0u8 } else { 255 } for _ in 0..w * h * 3]
+}
+
+fn wait(job: u64) needs { PictureReader, std.sys.Clock } {
+    while PictureReader.state(job) == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+}
+
+test "pictures come out the right way up" (seed: u64) {
+    provide { std.sys.Host, PictureReader } {
+        let random = std.tape.fresh(seed)
+        let (w, h, turn) = (1 + random.pick(12), 1 + random.pick(12), 1 + random.pick(8))
+        let colors = some_colors(mut random, w, h)
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let file = dir.join("a.tiff")?
+        std.sys.Fs.write(file, tiff(w, h, turn, colors))?
+        let p = Pictures {}
+        assert p.measure([file.clone()])
+        let (out_w, out_h) = if turn >= 5 { (h, w) } else { (w, h) }
+        assert p.all[0].w == out_w && p.all[0].h == out_h
+        let path = std.bytes.of_str(file)
+        let job = PictureReader.start(path.view_of(), out_w.to_u32(), out_h.to_u32())
+        wait(job)
+        assert PictureReader.state(job) == 1
+        let pixels = Vec.zeroed_u8(w * h * 4)
+        PictureReader.take(job, mut pixels.view_of_mut())
+        for y in 0..out_h {
+            for x in 0..out_w {
+                let (sx, sy) = turned(w, h, turn, x, y)
+                for c in 0..3u64 { assert pixels[(y * out_w + x) * 4 + c] == colors[(sy * w + sx) * 3 + c] }
+                assert pixels[(y * out_w + x) * 4 + 3] == 255
+            }
+        }
+    }
+}
+
+test "pictures fit the page and keep their shape" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (w, h) = (1 + random.pick(9000), 1 + random.pick(9000))
+    let width = 40.0 + random.pick(9000).to_f32() / 10.0
+    let (sw, sh) = fit(w, h, width)
+    assert sw <= width + 0.01 && sh <= TALLEST
+    assert sw <= w.to_f32() / 2.0 && sh <= h.to_f32() / 2.0
+    // Whole pixels on the screen, so off by less than one from its real shape.
+    assert sw * 2.0 == std.f32.floor(sw * 2.0) && sh * 2.0 == std.f32.floor(sh * 2.0)
+    let share = std.f32.min(1.0, std.f32.min(width / (w.to_f32() / 2.0), TALLEST / (h.to_f32() / 2.0)))
+    assert std.f32.max(w.to_f32() * share, 1.0) - sw * 2.0 < 1.01
+    assert std.f32.max(h.to_f32() * share, 1.0) - sh * 2.0 < 1.01
+}
+
+test "a pasted picture is where its link says" (seed: u64) {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let root = dir.path()
+        let random = std.tape.fresh(seed)
+        let titles = ["Plan", "50% off", "C# (old) tips", "Café ☕", "what? [x] \"y\"", "a%20b", "back\\slash", "[]"]
+        let title = titles[random.pick(titles.len)]
+        let note = join_name(["", "Work", "Work/Old (1)"][random.pick(3)], title)
+        for n in 1..=1 + random.pick(3) {
+            let png = [n.to_u8(), 2, 3]
+            let markdown = save_picture(root, note, png)?
+            let row = "see $markdown, ok"
+            let places = pictures_in(row, read_inline(row, .None))
+            assert places.len() == 1
+            let .Some(file) = picture_file(root, note, places[0]) else { std.test.fail_msg("web"); return }
+            assert file == "$root/${join_name(folder_of(note).to_owned(), "assets")}/$title $n.png"
+            assert std.sys.Fs.read(file)? == [n.to_u8(), 2, 3]
+        }
+    }
+}
+
+test "a picture's place is a file, unless it's on the web" {
+    assert picture_file("/n", "Work/Plan", "assets/a%20cat.png") == .Some("/n/Work/assets/a cat.png")
+    assert picture_file("/n", "Plan", "assets/cat.png") == .Some("/n/assets/cat.png")
+    assert picture_file("/n", "Work/Plan", "/tmp/cat.png") == .Some("/tmp/cat.png")
+    assert picture_file("/n", "Plan", "100%.png") == .Some("/n/100%.png")
+    assert picture_file("/n", "Plan", "%FF%00.png") == .Some("/n/%FF%00.png")
+    assert picture_file("/n", "Plan", "https://a.b/cat.png") is .None
+    assert picture_file("/n", "Plan", "data:image/png;base64,AAAA") is .None
+    let p = Pictures { home: "/Users/me" }
+    assert picture_file("/n", "Plan", "~/cat.png") == .Some("~/cat.png")
+    assert p.path("~/cat.png") == "/Users/me/cat.png"
+}
+
+test "only pictures count as pictures" {
+    let row = "![a cat](a.png) and [a file](b.png), [[c.png]] ![](d.png) ![dog](https://e.f/g.png)"
+    assert pictures_in(row, read_inline(row, .None)) == ["a.png", "https://e.f/g.png"]
+}
+
+test "missing and broken pictures have a size, and are looked at again" {
+    provide { std.sys.Host, PictureReader } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let file = dir.join("a rather long name for a picture.tiff")?
+        let p = Pictures {}
+        assert !p.measure([file.clone()]) || p.all[0].health == .Missing
+        for width in [1.0f32, 30.0, 150.0, 900.0] {
+            let (w, h) = p.shown(file, width)
+            assert w > 0.0 && w <= width && h == NOTICE_HEIGHT
+        }
+        assert p.trouble(file, 900.0).ends_with(" is missing")
+        std.sys.Fs.write(file, [1, 2, 3])?
+        assert p.measure([file.clone()]) && p.all[0].health == .Broken
+        assert !p.measure([file.clone()])
+        std.sys.Fs.write(file, tiff(4, 6, 1, Vec.filled(72, 255u8)))?
+        assert p.measure([file.clone()]) && p.shown(file, 900.0) == (2.0, 3.0)
+        assert !p.measure([file.clone()])
+        std.sys.Fs.remove(file)?
+        assert p.measure([file.clone()]) && p.all[0].health == .Missing
+    }
+}
+
+/// Loads until nothing more is on its way.
+fn settle(mut p: Pictures, near: Vec<OnPage>, now: u64, mut window: ui.Window) needs { ui.WindowHost, PictureReader, std.sys.Clock } {
+    for _ in 0..2000u64 {
+        let _ = p.load(near, now, mut window)
+        let busy = false
+        for x in p.all { if x.reading is .Some(_) { busy = true } }
+        if !busy { return }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+test "pictures are read when they're near, and give their memory back" {
+    provide { std.sys.Host, PictureReader, ui.WindowHost } {
+        let window = ui.Window.open(100.0, 100.0, "pictures", .Dark, ui.SurfaceMode.Headless {})
+        // There's no graphics card to try this on everywhere.
+        if !window.is_open() { return }
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let p = Pictures {}
+        let files: Vec<str> = [dir.join("$i.tiff")? for i in 0..300u64]
+        for f in files { std.sys.Fs.write(f, tiff(40, 20, 1, Vec.filled(2400, 255u8)))? }
+        assert p.measure(files)
+        let page: Vec<OnPage> = [OnPage { file: f.clone(), width: 10.0 } for f in files]
+        // A page with too many of them loads the first ones, and doesn't fail on the rest.
+        settle(mut p, page, 1, mut window)
+        let loaded: u64 = 0
+        for i in 0..300u64 { if p.all[i].loaded is .Some(l) { loaded += 1; assert i < MOST_LOADED && l.w == 20 && l.h == 10 } }
+        assert loaded == MOST_LOADED
+        // Another page, with room for a bigger one. The first ones stay for a while.
+        let next: Vec<OnPage> = [OnPage { file: files[0].clone(), width: 15.0 }, OnPage { file: files[0].clone(), width: 5.0 }]
+        settle(mut p, next, 2, mut window)
+        assert p.all[0].loaded is .Some(l) && l.w == 30
+        assert p.all[1].loaded is .Some(_)
+        let _ = p.load(next, 2 + AWHILE, mut window)
+        assert p.all[0].loaded is .Some(_)
+        for i in 1..300u64 { assert p.all[i].loaded is .None }
+        // The rest can be read after all.
+        settle(mut p, [OnPage { file: files[299].clone(), width: 10.0 }], 3 + AWHILE, mut window)
+        assert p.all[299].loaded is .Some(_)
+        // A new version of a file replaces the old one, and a deleted one is gone.
+        std.sys.Fs.write(files[0], tiff(20, 40, 1, Vec.filled(2400, 0u8)))?
+        assert p.measure(files) && p.all[0].loaded is .None
+        settle(mut p, next, 4 + AWHILE, mut window)
+        assert p.all[0].loaded is .Some(l) && l.w == 20 && l.h == 40
+        window.close()
+    }
+}
