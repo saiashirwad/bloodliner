@@ -11,10 +11,18 @@ pub enum Task { None, Todo, Done }
 pub enum Mark {
     Bullet
     /// In a list that starts at `from` and counts up by `step`. That's 0 in files where every number
-    /// is the same, which some people do on purpose.
+    /// is the same, which some people do on purpose. `RESTART` means it doesn't count on from the
+    /// row above at all: it's `from`, and the rows after it count on from there.
     Number { from: u64, step: u64 }
     /// Nothing: a heading, a paragraph or a blank line. Other rows can't go inside it.
     Plain
+}
+
+pub const RESTART: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// The mark for a new row next to one with this mark. It counts on, even from a row that didn't.
+fn Mark.next(m: Mark) -> Mark {
+    if m is .Number { from, step } && step == RESTART { .Number { from, step: 1 } } else { m }
 }
 
 /// One line of the outline. Its children are the deeper rows right below it.
@@ -301,7 +309,7 @@ pub fn Outline.split(mut o: Outline) {
         let last = end == o.rows.len() || o.rows[end].depth < depth
         if last && depth > o.floor() {
             // It becomes the same kind of row as the one it was in.
-            let outer = if o.parent_of(here) is .Some(p) { o.rows[p].mark } else { mark }
+            let outer = if o.parent_of(here) is .Some(p) { o.rows[p].mark.next() } else { mark }
             o.outdent()
             if o.rows[here].depth < depth { o.rows[here].mark = outer }
             return
@@ -311,7 +319,7 @@ pub fn Outline.split(mut o: Outline) {
     o.remember()
     if o.caret == 0 && !empty && !heading {
         o.insert(here, depth, "")
-        o.rows[here].mark = mark
+        o.rows[here].mark = mark.next()
         o.go(here + 1, 0)
         return
     }
@@ -322,7 +330,7 @@ pub fn Outline.split(mut o: Outline) {
     let like: Mark = if !inside { mark } else if o.has_children(here) && !o.rows[to].plain() { o.rows[to].mark } else { .Bullet }
     o.rows[here].text = move head
     o.insert(to, if inside { depth + 1 } else { depth }, move tail)
-    o.rows[to].mark = like
+    o.rows[to].mark = like.next()
     if tasks { o.rows[to].task = .Todo }
     o.go(to, 0)
 }

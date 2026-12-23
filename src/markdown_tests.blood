@@ -62,3 +62,30 @@ test "opening and saving any file keeps every word, and settles after one go" (s
     let twice = read_note(saved)
     assert write_note(twice.rows, twice.format) == saved
 }
+
+/// Opens a file and saves it without touching anything.
+fn resaved(text: str) -> str { let note = read_note(text); write_note(note.rows, note.format) }
+
+test "a file's own numbers stay as they are, however they count" {
+    for text in [
+        "1. a\n2. b\n\n1. c\n2. d\n", "1. a\n1. b\n2. c\n", "1. a\n3. b\n4. c\n", "1. a\n   1. b\n   3. c\n2. d\n", "10. a\n5. b\n", "2. a\n2. b\n1. c\n1. d\n"
+        "999999999. a\n1. b\n", "0. a\n1. b\n", "1. a\n2. b\n4. c\n4. d\n"
+    ] { assert resaved(text) == text }
+}
+
+test "a new row counts on from the one above it, whatever the list does after" {
+    let o = Outline.from_markdown("1. a\n2. b\n5. c\n6. d\n")
+    o.go(2, 1)
+    o.split()
+    assert o.markdown() == "1. a\n2. b\n5. c\n6. \n7. d\n"
+    o.go(2, 0)
+    o.split()
+    assert o.markdown() == "1. a\n2. b\n3. \n5. c\n6. \n7. d\n"
+}
+
+test "numbers stop before they're too long to be read back" {
+    let o = Outline.from_markdown("999999999. a\n")
+    o.go_end(0)
+    o.split()
+    assert Outline.from_markdown(o.markdown()).rows[1].mark is .Number { .. }
+}

@@ -184,6 +184,9 @@ fn looks_like_task(text: str) -> bool {
         || (text.starts_with("\\") && looks_like_task(text[1..]))
 }
 
+/// Markdown doesn't read longer numbers than this.
+const HIGHEST: u64 = 999999999
+
 /// Counts through numbered lists, one row after another.
 pub struct Numbers { last: Vec<Option<u64>> = [] }
 
@@ -194,28 +197,36 @@ pub fn Numbers.next(mut n: Numbers, r: Row) -> u64 {
     n.last.truncate(r.depth + 1)
     while n.last.len() <= r.depth { n.last.push(.None) }
     let .Number { from, step } = r.mark else { n.last[r.depth] = .None; return 0 }
-    let me = if n.last[r.depth] is .Some(last) { last + step } else { from }
+    let me = if n.last[r.depth] is .Some(last) && step != RESTART { std.num.min(last + step, HIGHEST) } else { from }
     n.last[r.depth] = .Some(me)
     me
 }
 
-/// Works out which numbered rows make a list, and what it starts at.
+/// Works out which numbered rows make a list, and how it counts. A number that doesn't follow from
+/// the one above starts a new list, so that every row keeps the number it has in the file.
 fn find_lists(mut rows: Vec<Row>) {
-    // For each level, the first row of the list there, and how many rows it has so far.
-    let lists: Vec<Option<(u64, u64)>> = []
+    // For each level, the list there.
+    let lists: Vec<Option<List>> = []
     for i in 0..rows.len() {
         if rows[i].plain() && rows[i].text.len() == 0 { continue }
         let d = rows[i].depth
         lists.truncate(d + 1)
         while lists.len() <= d { lists.push(.None) }
-        let .Number { from, .. } = rows[i].mark else { lists[d] = .None; continue }
-        let .Some((first, count)) = lists[d] else { lists[d] = .Some((i, 1)); continue }
-        let .Number { from: start, step } = rows[first].mark else { continue }
-        if count == 1 && from == start { step = 0; rows[first].mark = .Number { from: start, step } }
-        rows[i].mark = .Number { from: start, step }
-        lists[d] = .Some((first, count + 1))
+        let .Number { from: n, .. } = rows[i].mark else { lists[d] = .None; continue }
+        let new = List { first: i, last: n }
+        let .Some(l) = lists[d] else { lists[d] = .Some(new); continue }
+        let .Number { from, step: start } = rows[l.first].mark else { continue }
+        let step = l.step ?? (if n == l.last { 0 } else { 1 })
+        if n != l.last + step { rows[i].mark = .Number { from: n, step: RESTART }; lists[d] = .Some(new); continue }
+        if start != RESTART { rows[l.first].mark = .Number { from, step } }
+        rows[i].mark = .Number { from, step }
+        lists[d] = .Some(List { first: l.first, last: n, step: .Some(step) })
     }
 }
+
+/// A numbered list so far: its first row, its latest number, and how it counts, once that's clear.
+@derive(Copy)
+struct List { first: u64, last: u64, step: Option<u64> = .None }
 
 /// Which row line `line` of a note is.
 pub fn row_of_line(text: str, line: u64) -> u64 {
