@@ -1,0 +1,304 @@
+/// Where everything on the page goes. It follows from the outline and the size of the window and
+/// nothing else, so drawing, clicking, scrolling and dragging always agree.
+/// `page_tests.blood` checks that a click where the caret is drawn puts it right back there.
+namespace bloodliner
+
+pub const TEXT: f32 = 14.0
+const LINE: f32 = 22.0
+/// Room above and below a row's text.
+const GAP: f32 = 3.0
+/// One level in, which is also how far a bullet is from its text.
+const STEP: f32 = 22.0
+const ARROW: f32 = 18.0
+const CHECK: f32 = 24.0
+/// The widest text gets, and the least room on either side of it.
+const WIDEST: f32 = 720.0
+const MARGIN: f32 = 52.0
+/// Above the first row: the title, or the way back out when zoomed in.
+const HEAD: f32 = 84.0
+pub const SMALL: f32 = 11.5
+/// A link from another note takes this much, and so does the heading above them.
+const MENTION: f32 = 50.0
+const MENTIONS: f32 = 34.0
+
+/// A row that's showing.
+pub struct Placed {
+    i: u64
+    y: f32
+    h: f32
+    /// Where its bullet starts, and where its text does.
+    x: f32
+    left: f32
+    /// How far down the first line starts, how big the letters are, and how tall each line is.
+    top: f32
+    size: f32
+    line: f32
+    /// Its number in a numbered list.
+    number: u64
+    look: Inline
+    flow: Flow
+    pictures: Vec<Shown>
+    /// The caret can't be in the text, because only pictures show.
+    bare: bool
+}
+
+/// A picture under a row's text: which link it is, and where it goes on the page.
+pub struct Shown { n: u64, place: str, y: f32, w: f32, h: f32 }
+
+/// A step on the way back out: the note, or a row the page is inside.
+pub struct Crumb { text: str, x: f32, w: f32, id: Option<u64> }
+
+pub struct Page {
+    w: f32 = 0.0
+    h: f32 = 0.0
+    left: f32 = 0.0
+    width: f32 = 0.0
+    crumbs: Vec<Crumb> = []
+    rows: Vec<Placed> = []
+    /// Where the rows end, and where the links from other notes start.
+    end: f32 = 0.0
+    mentions: f32 = 0.0
+    count: u64 = 0
+    /// All of it, with room to scroll the last row up to a comfortable height.
+    height: f32 = 0.0
+}
+
+/// What's under the mouse. Rows go by where they are in the outline.
+@derive(Copy, Eq, Show)
+pub enum Spot {
+    Nothing
+    Title
+    Crumb { n: u64 }
+    Arrow { i: u64 }
+    Bullet { i: u64 }
+    Check { i: u64 }
+    Text { i: u64, at: u64 }
+    /// The `n`th link in the row, and the nearest place for the caret.
+    Link { i: u64, n: u64, at: u64 }
+    Picture { i: u64, n: u64 }
+    Mention { n: u64 }
+}
+
+/// Where carried rows would land: in front of row `to`, at `depth`.
+@derive(Copy, Eq, Show)
+pub struct Landing { to: u64, depth: u64 }
+
+/// What the page is made from, besides the outline itself.
+pub struct Setting {
+    title: str = ""
+    /// The current row's text, with any unfinished input in it.
+    typed: str = ""
+    /// The selection in it, or nothing while whole rows are selected.
+    near: Option<Near> = .None
+    /// How many links from other notes there are.
+    count: u64 = 0
+    widths: Widths = Widths {}
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+/// `picture` answers how big a picture is drawn in the width there is, if it's one we can show.
+pub fn arrange(o: Outline, s: Setting, picture: |str, f32| -> Option<(f32, f32)>) -> Page {
+    let width = std.num.max(120.0, std.num.min(WIDEST, s.w - 2.0 * MARGIN))
+    let p = Page { w: s.w, h: s.h, width, left: ((s.w - width) / 2.0).floor(), count: s.count }
+    let page = o.page()
+    let floor = o.floor()
+    if page is .Some(top) { p.crumbs = crumbs(o, s.title, top, p.left) }
+    let code = code_rows(o)
+    let numbers = Numbers {}
+    let y = HEAD
+    for i in o.visible() {
+        let r = o.rows[i]
+        let number = numbers.next(r)
+        let here = i == o.at && s.near is .Some(_)
+        let text = if here { s.typed } else { r.text }
+        let look = if code[i] { read_code(text) } else { read_inline(text, if here { s.near } else { .None }) }
+        let heading = page == .Some(i)
+        let (size, line) = letter_size(look.heading, heading)
+        // A heading gets some air above it, unless it's the first thing on the page.
+        let top = if look.heading > 0 && p.rows.len() > 0 && !heading { GAP + 9.0 } else { GAP }
+        let x = p.left + (if heading { 0.0 } else { (r.depth - floor).to_f32() * STEP })
+        let left = x + (if r.plain() || heading { 0.0 } else { STEP + number_room(number) }) + (if r.task is .None { 0.0 } else { CHECK })
+        let room = std.num.max(60.0, p.left + width - left)
+        let pictures: Vec<Shown> = []
+        for n in 0..look.links.len() {
+            let l = look.links[n]
+            if text.byte(l.from) != '!' { continue }
+            let place = text[l.place.from..l.place.to].clone()
+            let .Some((w, h)) = picture(place, room) else { continue }
+            pictures.push(Shown { n, place: move place, y: 0.0, w, h })
+            hide(mut look, n)
+        }
+        let f = flow(text, look.pieces, s.widths, size, room)
+        let bare = pictures.len() > 0 && f.runs.len() == 0
+        let tall = top + (if bare { 0.0 } else { f.lines.len().to_f32() * line })
+        for shown in mut pictures { shown.y = y + tall + 5.0; tall += shown.h + 10.0 }
+        tall += if heading { 12.0 } else { GAP }
+        p.rows.push(Placed { i, y, h: tall, x, left, top, size, line, number, look: move look, flow: move f, pictures: move pictures, bare })
+        y += tall
+    }
+    p.end = y
+    p.mentions = y + 56.0
+    if s.count > 0 { y = p.mentions + MENTIONS + s.count.to_f32() * MENTION }
+    p.height = y + std.num.max(96.0, s.h * 0.35)
+    p
+}
+
+/// How big a row's letters are, and how tall its lines.
+fn letter_size(heading: u64, page: bool) -> (f32, f32) {
+    if page { return (24.0, 32.0) }
+    match heading { 1 => (21.0, 30.0), 2 => (17.5, 26.0), 3 => (15.5, 24.0), _ => (TEXT, LINE) }
+}
+
+/// Numbers past 9 need more room than a bullet.
+fn number_room(n: u64) -> f32 {
+    let more: u64 = 0
+    let left = n
+    while left >= 10 { more += 1; left /= 10 }
+    more.to_f32() * TEXT * LETTER
+}
+
+/// Once a picture shows, its words don't have to, unless the caret is in them.
+fn hide(mut look: Inline, n: u64) {
+    let (from, to) = (look.links[n].from, look.links[n].to)
+    for p in look.pieces { if p.from == from && !p.hidden { return } }
+    for p in mut look.pieces { if p.from >= from && p.to <= to { p.hidden = true } }
+}
+
+fn crumbs(o: Outline, title: str, top: u64, left: f32) -> Vec<Crumb> {
+    let up: Vec<u64> = []
+    let k = o.parent_of(top)
+    while k is .Some(i) { up.push(i); k = o.parent_of(i) }
+    up.reverse()
+    let x = left + width_of(title, SMALL)
+    let out: Vec<Crumb> = [Crumb { text: title.clone(), x: left, w: x - left, id: .None }]
+    for i in up {
+        x += 20.0
+        let text = clip(plain_text(o.rows[i].text), 24)
+        let w = width_of(text, SMALL)
+        out.push(Crumb { text: move text, x, w, id: .Some(o.rows[i].id) })
+        x += w
+    }
+    out
+}
+
+/// A row's text the way it reads, without any marks.
+pub fn plain_text(text: str) -> str {
+    let out: str = ""
+    for p in read_inline(text, .None).pieces { if !p.hidden { out.push(text[p.from..p.to]) } }
+    out
+}
+
+/// Which rows are code: the ones between two ``` lines, and those lines themselves.
+fn code_rows(o: Outline) -> Vec<bool> {
+    let out: Vec<bool> = Vec.with_capacity(o.rows.len())
+    let inside = false
+    for r in o.rows {
+        let fence = is_fence(r.text)
+        out.push(inside || fence)
+        if fence { inside = !inside }
+    }
+    out
+}
+
+/// Where an outline's row is on the page, if it's showing.
+pub fn Page.find(p: Page, i: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = p.rows.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if p.rows[mid].i == i { return .Some(mid) }
+        if p.rows[mid].i < i { low = mid + 1 } else { high = mid }
+    }
+    .None
+}
+
+/// The row level with `y`. Past either end, it's the first or the last.
+pub fn Page.row_at(p: Page, y: f32) -> u64 {
+    let low: u64 = 0
+    let high = p.rows.len()
+    while low + 1 < high {
+        let mid = (low + high) / 2
+        if p.rows[mid].y <= y { low = mid } else { high = mid }
+    }
+    low
+}
+
+/// Where the caret is drawn: its left edge, its top and its height.
+pub fn Page.caret(p: Page, k: u64, at: u64) -> (f32, f32, f32) {
+    let r = p.rows[k]
+    let s = r.flow.find(at)
+    (r.left + s.x, r.y + r.top + s.line.to_f32() * r.line, r.line)
+}
+
+/// The nearest place for the caret in row `k`.
+pub fn Page.nearest(p: Page, k: u64, x: f32, y: f32) -> u64 {
+    let r = p.rows[k]
+    r.flow.nearest(r.line_at(y), x - r.left)
+}
+
+fn Placed.line_at(r: Placed, y: f32) -> u64 {
+    let line = std.num.max(0.0, (y - r.y - r.top) / r.line).to_u64()
+    std.num.min(line, r.flow.lines.len() - 1)
+}
+
+/// What's at a point on the page, where `y` counts from its top however far it's scrolled.
+pub fn Page.hit(p: Page, o: Outline, x: f32, y: f32) -> Spot {
+    if y < HEAD {
+        for n in 0..p.crumbs.len() { let c = p.crumbs[n]; if x >= c.x - 8.0 && x < c.x + c.w + 8.0 && y > 30.0 && y < 68.0 { return .Crumb(n) } }
+        return if p.crumbs.len() == 0 && y > 24.0 && x >= p.left && x < p.left + p.width { .Title } else { .Nothing }
+    }
+    if y >= p.end {
+        if p.count == 0 || y < p.mentions + MENTIONS || x < p.left - 8.0 || x >= p.left + p.width + 8.0 { return .Nothing }
+        let n = ((y - p.mentions - MENTIONS) / MENTION).to_u64()
+        return if n < p.count { .Mention(n) } else { .Nothing }
+    }
+    let k = p.row_at(y)
+    let r = p.rows[k]
+    let i = r.i
+    let row = o.rows[i]
+    let heading = o.page() == .Some(i)
+    if y < r.y + r.top + r.line && !heading && x < r.left {
+        if x >= r.x - ARROW && x < r.x - 1.0 && o.has_children(i) { return .Arrow(i) }
+        if !(row.task is .None) && x >= r.left - CHECK - 2.0 { return .Check(i) }
+        if !row.plain() && x >= r.x - 1.0 { return .Bullet(i) }
+    }
+    for shown in r.pictures { if x >= r.left && x < r.left + shown.w && y >= shown.y && y < shown.y + shown.h { return .Picture { i, n: shown.n } } }
+    let at = if r.bare { row.text.len() } else { p.nearest(k, x, y) }
+    if !r.bare && r.flow.run_at(r.line_at(y), x - r.left) is .Some(run) && (run.look.link || run.look.tag) {
+        for n in 0..r.look.links.len() { let l = r.look.links[n]; if run.from >= l.from && run.from < l.to { return .Link { i, n, at } } }
+    }
+    .Text { i, at }
+}
+
+/// One line up or down from the caret, as close to `x` as it gets. Nothing, past the last row.
+pub fn Page.next_line(p: Page, k: u64, at: u64, x: f32, down: bool) -> Option<(u64, u64)> {
+    let r = p.rows[k]
+    let line = r.flow.find(at).line
+    if down && line + 1 < r.flow.lines.len() { return .Some((k, r.flow.nearest(line + 1, x - r.left))) }
+    if !down && line > 0 { return .Some((k, r.flow.nearest(line - 1, x - r.left))) }
+    if (down && k + 1 == p.rows.len()) || (!down && k == 0) { return .None }
+    let to = if down { k + 1 } else { k - 1 }
+    let next = p.rows[to]
+    .Some((to, next.flow.nearest(if down { 0 } else { next.flow.lines.len() - 1 }, x - next.left)))
+}
+
+/// Where carried rows would land. Up and down picks the gap, left and right the depth.
+pub fn Page.landing(p: Page, o: Outline, x: f32, y: f32) -> Landing {
+    let k = p.row_at(y)
+    let r = p.rows[k]
+    let (top, bottom) = o.bounds()
+    let (first, end) = o.chosen()
+    let to = if y < r.y + r.h / 2.0 { r.i } else if k + 1 < p.rows.len() { p.rows[k + 1].i } else { bottom }
+    if to < top { to = top }
+    if to > first && to < end { to = first }
+    let (low, high) = o.room(to)
+    let steps = std.num.max(0.0, (x - p.left + STEP / 2.0) / STEP).to_u64()
+    Landing { to, depth: std.num.clamp(o.floor() + steps, low, high) }
+}
+
+/// Where the line that shows a landing starts.
+pub fn Page.landing_line(p: Page, o: Outline, l: Landing) -> (f32, f32) {
+    let y = if p.find(l.to) is .Some(k) { p.rows[k].y } else { p.end }
+    (p.left + (l.depth - o.floor()).to_f32() * STEP, y)
+}

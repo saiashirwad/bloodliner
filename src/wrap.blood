@@ -117,6 +117,12 @@ pub fn Flow.find(f: Flow, at: u64) -> Stop {
     found
 }
 
+/// What's drawn at `x` on a line.
+pub fn Flow.run_at(f: Flow, line: u64, x: f32) -> Option<Run> {
+    for r in f.runs { if r.line == line && x >= r.x && x < r.x + r.w { return .Some(r) } }
+    .None
+}
+
 /// The caret position nearest to `x` on a line.
 pub fn Flow.nearest(f: Flow, line: u64, x: f32) -> u64 {
     let best: u64 = 0

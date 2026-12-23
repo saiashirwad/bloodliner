@@ -1,0 +1,97 @@
+namespace bloodliner
+
+const PASSAGES: [str; 14] = [
+    "", "short", "**bold** and `code` with a [[Link|name]]", "日本語のテキストと words mixed together 👩🏽‍💻 here", "# A heading that is long enough to wrap when the window is narrow"
+    "https://example.com/a/very/long/address/that/has/no/spaces/in/it/at/all/and/never/ends", "> quoted *text* that goes on for a while so it has to wrap at least once or twice"
+    "```", "a  b   c    spaces", "~~gone~~ ==glow== #tag", "This is a well-known kind of note that starts small and then keeps going, because real thoughts turn into sentences", "é"
+    "![a cat](cat.png)", "before ![a cat](cat.png) and after ![](dog.png)"
+]
+
+fn some_page(mut random: std.Tape) -> (Outline, Page) {
+    let rows: Vec<Row> = []
+    for id in 0..1 + random.pick(12) {
+        let depth: u64 = if id == 0 { 0 } else { random.pick(std.num.min(rows[id - 1].holds() + 1, 6)) }
+        let mark: Mark = match random.pick(6) { 0 => .Plain, 1 => .Number { from: 8, step: 1 }, _ => .Bullet }
+        let task: Task = if mark is .Plain { .None } else { match random.pick(5) { 0 => .Todo, 1 => .Done, _ => .None } }
+        rows.push(Row { id, depth, text: PASSAGES[random.pick(14)].clone(), mark, task, folded: random.pick(6) == 0 })
+    }
+    let o = Outline.from_rows(move rows)
+    let shown = o.visible()
+    if random.pick(3) == 0 { o.go(shown[random.pick(shown.len())], 0); o.zoom_in(); shown = o.visible() }
+    let i = shown[random.pick(shown.len())]
+    let caret = random.pick(o.rows[i].text.len() + 1)
+    o.go(i, caret)
+    let near: Option<Near> = if random.bool() { .Some(Near { from: o.caret, to: o.caret }) } else { .None }
+    let s = Setting { title: "Title", typed: o.rows[i].text.clone(), near, count: random.pick(3), w: 180.0 + random.pick(900).to_f32(), h: 600.0 }
+    let p = arrange(o, s, { place, room => if place == "cat.png" { .Some((std.num.min(200.0, room), 90.0)) } else { .None } })
+    (move o, move p)
+}
+
+test "a click where the caret is drawn puts it right there" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (o, p) = some_page(mut random)
+    for k in 0..p.rows.len() {
+        let r = p.rows[k]
+        if r.bare { continue }
+        let text = o.rows[r.i].text
+        let at: u64 = 0
+        loop {
+            let (x, y, h) = p.caret(k, at)
+            // Hidden marks take no room, so several places can be drawn at the same spot.
+            let found: Option<u64> = match p.hit(o, x + 0.01, y + h / 2.0) { .Text { i, at } if i == r.i => .Some(at), .Link { i, at, .. } if i == r.i => .Some(at), _ => .None }
+            assert found is .Some(to) && p.caret(k, to) == (x, y, h)
+            if at == text.len() { break }
+            at = text.next_grapheme(at)
+        }
+    }
+}
+
+test "rows follow each other without gaps, and nothing sticks out" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (o, p) = some_page(mut random)
+    let shown = o.visible()
+    assert p.rows.len() == shown.len()
+    let y = HEAD
+    for k in 0..p.rows.len() {
+        let r = p.rows[k]
+        assert r.i == shown[k] && (r.y - y).abs() < 0.01 && r.h > 20.0
+        assert p.find(r.i) == .Some(k) && p.row_at(r.y + 1.0) == k && p.row_at(r.y + r.h - 1.0) == k
+        for w in r.flow.lines { assert r.left + w <= std.num.max(p.left + p.width, r.left + 60.0) + 0.01 }
+        for s in r.pictures {
+            assert s.y > r.y && s.y + s.h < r.y + r.h && r.left + s.w <= std.num.max(p.left + p.width, r.left + 60.0) + 0.01
+            assert p.hit(o, r.left + s.w / 2.0, s.y + s.h / 2.0) == .Picture { i: r.i, n: s.n }
+        }
+        y += r.h
+    }
+    assert (p.end - y).abs() < 0.01 && p.height > p.end
+}
+
+test "Down goes through every line once, and Up comes back the same way" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (_, p) = some_page(mut random)
+    let lines: u64 = 0
+    for r in p.rows { lines += r.flow.lines.len() }
+    let x = p.left + random.pick(400).to_f32()
+    let k: u64 = 0
+    let at = p.rows[0].flow.nearest(0, x - p.rows[0].left)
+    let seen: u64 = 1
+    while p.next_line(k, at, x, true) is .Some((a, b)) { k = a; at = b; seen += 1 }
+    assert k == p.rows.len() - 1 && seen == lines
+    while p.next_line(k, at, x, false) is .Some((a, b)) { k = a; at = b; seen -= 1 }
+    assert k == 0 && seen == 1
+}
+
+test "dropped rows land where the line shows" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (o, p) = some_page(mut random)
+    let shown = o.visible()
+    let from = shown[random.pick(shown.len())]
+    o.select(from, from)
+    if !o.selecting() { return }
+    let l = p.landing(o, random.pick(900).to_f32(), HEAD - 20.0 + random.pick(1200).to_f32())
+    let id = o.rows[o.at].id
+    let count = o.rows.len()
+    o.drop(l.to, l.depth)
+    assert o.rows[o.at].id == id && o.rows[o.at].depth == l.depth && o.rows.len() == count
+    assert o.visible().contains(o.at)
+}
