@@ -1,0 +1,245 @@
+namespace bloodliner
+
+fn char_key(c: u32) -> ui.KeyIn { ui.KeyIn.Char { ch: c } }
+
+fn typed_find(l: Library, typed: str, recent: Vec<str>) -> Palette { asked(l, .Find, typed, recent) }
+
+fn asked(l: Library, ask: Ask, typed: str, recent: Vec<str>) -> Palette {
+    let p = Palette.open(ask, l, recent)
+    p.field.set(typed)
+    p.fill(l)
+    p
+}
+
+/// What pressing Enter does.
+fn chosen(p: Palette) -> Option<PaletteAct> { p.act(p.at) }
+
+fn opens(c: Choice) -> str { if c.act is .Some(.Open { name, line: .None }) { name.clone() } else { "" } }
+
+/// A few letters from a name, a whole name, or nonsense.
+fn some_typing(mut random: std.Tape) -> str {
+    let name = some_name(mut random)
+    match random.pick(6) {
+        0 => name
+        1 => title_of(name).to_owned()
+        2 => std.text.lower(title_of(name))
+        3 => name[0..name.floor_char_boundary(random.pick(name.len() + 1))].clone()
+        4 => "Work/New one"
+        _ => "zq"
+    }
+}
+
+test "shortcuts run their commands" {
+    let cmd = ui.Mods { cmd: true }
+    let both = ui.Mods { cmd: true, shift: true }
+    let plain: [(u32, Command); 16] = [
+        ('k', .Find), ('p', .Find), ('n', .NewNote), ('d', .Today), ('r', .Rename), ('[', .Back), (']', .Forward), ('\\', .Sidebar)
+        ('o', .FollowLink), ('.', .ZoomIn), (',', .ZoomOut), ('b', .Bold), ('i', .Italic), ('e', .Code), ('z', .Undo), ('q', .Find)
+    ]
+    for (c, command) in plain { assert Command.from_key(char_key(c), cmd) == (if c == 'q' { Option.None } else { Option.Some(command) }) }
+    let shifted: [(u32, Command); 7] = [('m', .Move), ('8', .Bullet), ('7', .Number), ('0', .Plain), ('s', .Strike), ('h', .Highlight), ('z', .Redo)]
+    for (c, command) in shifted { assert Command.from_key(char_key(c), both) == .Some(command) }
+    assert Command.from_key(.Enter, cmd) == .Some(.Task)
+    assert Command.from_key(.Enter, ui.Mods {}) == .None
+    assert Command.from_key(char_key('k'), ui.Mods { ctrl: true }) == .None
+    assert Command.from_key(char_key('8'), cmd) == .None
+}
+
+test "every command is in the table once, and no two share a shortcut" {
+    let seen: Vec<str> = []
+    for (command, title, keys) in COMMANDS {
+        assert command.title() == title
+        for key in std.text.split(keys, " ") { if key.len() > 0 { assert !seen.contains(key); seen.push(key.clone()) } }
+    }
+}
+
+test "a note with exactly the title comes first, and otherwise the last thing makes one" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let l = some_library(mut random)
+    let typed = some_typing(mut random)
+    if typed.trim().len() == 0 || typed.ends_with("/") { return }
+    let p = typed_find(l, typed, [])
+    let there = false
+    for e in l.notes { if is_called(e.name, std.text.lower(typed.trim())) { there = true } }
+    if there { assert is_called(opens(p.list[0]), std.text.lower(typed.trim())) }
+    let last = p.list[p.list.len() - 1]
+    assert (last.act is .Some(.Create { .. })) == !there
+}
+
+test "a note with the typed words in its title comes before any line with them" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let words = ["plan", "ideas", "garden", "ab", "tax"]
+    let one = words[random.pick(5)]
+    let two = words[random.pick(5)]
+    let l = Library { root: "/n" }
+    for i in 0..1 + random.pick(5) { l.put("Work/Other $i", "- $one $two\n- X$one $two again\n", Stamp {}) }
+    let name = ["Our $two and $one", "x${one}x$two", "${std.text.upper(two)} $one", "Home/$one.$two"][random.pick(4)].clone()
+    l.put(name, "", Stamp {})
+    let p = typed_find(l, "$one $two", [])
+    assert opens(p.list[0]) == name
+    assert p.list.len() > 2
+}
+
+test "the letters that stand out are the ones that were typed" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let l = some_library(mut random)
+    let typed = ["pl", "work", "wplan", "ideas", "old", "tips", "see"][random.pick(7)].clone()
+    for c in typed_find(l, typed, []).list {
+        if c.sign == "+" { continue }
+        let spelled: str = ""
+        for i in c.side_hits { spelled.push(c.side[i..i + 1]) }
+        for i in c.hits { spelled.push(c.text[i..i + 1]) }
+        assert std.text.lower(spelled) == typed
+    }
+}
+
+test "with nothing typed, recent notes come first and then every command" {
+    let l = Library { root: "/n" }
+    for name in ["A", "B", "Work/C"] { l.put(name, "- text\n", Stamp {}) }
+    let p = Palette.open(.Find, l, ["Work/C", "Gone", "A", "a"])
+    assert opens(p.list[0]) == "Work/C" && opens(p.list[1]) == "A"
+    assert p.list.len() == 2 + 28
+    assert p.list[2].act == .Some(.Run { command: .NewNote }) && p.list[2].side == "⌘N"
+}
+
+test "> finds only commands and # finds only tags" {
+    let l = Library { root: "/n" }
+    l.put("Bold plans", "# todo\n- #todo buy bread\n- see #Todo/later\n- not a#todo\n```\n#todo\n```\n- todo\n", Stamp {})
+    let commands = typed_find(l, "> bo", []).list
+    assert commands[0].act == .Some(.Run { command: .Bold })
+    for c in commands { assert c.act is .Some(.Run { .. }) }
+    let tags = typed_find(l, "#tod", []).list
+    assert [c.text.clone() for c in tags] == ["#todo buy bread", "see #Todo/later"]
+    assert tags[1].act == .Some(.Open { name: "Bold plans", line: .Some(2) })
+}
+
+test "a match far along a line still shows" {
+    let l = Library { root: "/n" }
+    l.put("Long", "- ${std.text.repeat("é and ", 30)}the Needle is here\n", Stamp {})
+    let c = typed_find(l, "needle", []).list[0].clone()
+    assert c.text.starts_with("…") && c.text.ends_with("the Needle is here") && letters_in(c.text) < 50
+    assert c.text[c.hits[0]..c.hits[c.hits.len() - 1] + 1] == "Needle"
+}
+
+test "names that are taken or make no sense can't be chosen" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let l = some_library(mut random)
+    for f in FOLDERS { if f.len() > 0 { l.folders.push(f.clone()) } }
+    let folder = random.pick(2) == 0
+    let from = if folder { FOLDERS[1 + random.pick(4)].clone() } else { l.notes[random.pick(l.notes.len())].name.clone() }
+    let typed = match random.pick(4) { 0 => "$from/In", 1 => FOLDERS[random.pick(5)].clone(), 2 => std.text.upper(from), _ => some_typing(mut random) }
+    let moving = random.pick(2) == 0
+    let ask = if moving { Ask.Move { name: from.clone(), folder } } else { Ask.Rename { name: from.clone(), folder } }
+    let p = asked(l, ask, typed, [])
+    for c in p.list {
+        if c.act is .Some(.Rename { from: was, to, folder: whole }) {
+            assert was == from && whole == folder && to != from && clean_name(to) == .Some(to.clone())
+            assert !is_taken(l, to, folder) || std.text.lower(to) == std.text.lower(from)
+            assert !folder || !is_in(std.text.lower(to), std.text.lower(from))
+            if moving { assert title_of(to) == title_of(from) }
+        }
+    }
+    for c in asked(l, .NewNote { folder: "" }, typed, []).list {
+        if c.act is .Some(.Create { name }) { assert l.find(name) is .None && clean_name(name) == .Some(name.clone()) }
+    }
+}
+
+test "asking for a name starts with what's there, and folders keep their capitals" {
+    let l = Library { root: "/n", folders: ["Work"] }
+    l.put("Work/Plan", "", Stamp {})
+    let p = Palette.open(.Rename { name: "Work/Plan", folder: false }, l, [])
+    assert p.field.value == "Work/Plan" && p.field.selected() == "Plan"
+    assert p.on(.Enter, l) == .Some(.Close)
+    p = Palette.open(.NewNote { folder: "Work" }, l, [])
+    assert p.field.value == "Work/" && p.on(.Enter, l) == .None
+    assert chosen(asked(l, .NewNote { folder: "" }, "work/New/Idea", [])) == .Some(.Create { name: "Work/New/Idea" })
+    assert chosen(asked(l, .NewNote { folder: "" }, "work/plan", [])) == .Some(.Open { name: "Work/Plan", line: .None })
+    assert chosen(asked(l, .NewFolder { folder: "" }, "work", [])) == .None
+    assert chosen(asked(l, .Move { name: "Work/Plan", folder: false }, "", [])) == .Some(.Rename { from: "Work/Plan", to: "Plan", folder: false })
+    assert chosen(asked(l, .Move { name: "Work/Plan", folder: false }, "Home", [])) == .Some(.Rename { from: "Work/Plan", to: "Home/Plan", folder: false })
+}
+
+test "the selected one always shows and can always be chosen" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let l = Library { root: "/n" }
+    for i in 0..random.pick(20) { l.put("Folder $i/Plan", "", Stamp {}); l.folders.push("Folder $i") }
+    l.put("Plan", "", Stamp {})
+    for i in 0..random.pick(20) { l.folders.push("Empty $i") }
+    let p = Palette.open(if random.pick(2) == 0 { Ask.Find } else { Ask.Move { name: "Plan", folder: false } }, l, [])
+    for _ in 0..40u64 {
+        let msg: PaletteMsg = match random.pick(4) {
+            0 => .Step { down: true }
+            1 => .Step { down: false }
+            2 => .Point { at: p.top + random.pick(CHOICES_SHOWING) }
+            _ => .Scroll { by: random.pick(200).to_f32() - 100.0 }
+        }
+        assert p.on(move msg, l) is .None
+        assert p.at >= p.top && p.at < p.top + CHOICES_SHOWING
+        assert chosen(p) is .Some(_) || p.list.len() == 1
+        assert p.top == 0 || p.top + CHOICES_SHOWING <= p.list.len()
+    }
+}
+
+// In a window
+
+/// The app's own messages, to be sure everything still works from inside a scope.
+enum DeskMsg { Palette(PaletteMsg) }
+
+struct Desk { l: Library, p: Palette, last: Option<PaletteAct> = .None }
+
+fn draw_desk(d: Desk, mut v: ui.View<DeskMsg>) { v.scope("find", { move m => DeskMsg.Palette(m) }) { mut v => draw_palette(d.p, mut v) } }
+
+fn on_desk(mut d: Desk, move m: DeskMsg, move c: ui.Cmds<DeskMsg>) -> ui.Cmds<DeskMsg> {
+    match move m { .Palette(msg) => if d.p.on(move msg, d.l) is .Some(act) { d.last = .Some(act.clone()) } }
+    c.focus(palette_box(ui.key("find")))
+    move c
+}
+
+fn send(mut w: ui.Scene<DeskMsg>, mut d: Desk, input: ui.Input) {
+    let shell = ui.FakeShell {}
+    w.input_with(mut d, input, draw_desk, on_desk)
+    let _ = w.step_with(d, mut shell, ui.OutlineText {}, draw_desk)
+}
+
+test "typing, arrows, the mouse and Escape all reach it" {
+    let l = Library { root: "/n" }
+    for name in ["Plan", "Planning", "Zebra"] { l.put(name, "", Stamp {}) }
+    let d = Desk { p: Palette.open(.Find, l, []), l }
+    let w = ui.Scene.open<DeskMsg>(512, 1000.0, 700.0)
+    let shell = ui.FakeShell {}
+    let _ = w.step_with(d, mut shell, ui.OutlineText {}, draw_desk)
+    let box = palette_box(ui.key("find"))
+    send(mut w, mut d, .Focus { id: box })
+    assert w.focused() == box
+    send(mut w, mut d, .Commit { text: "plan" })
+    assert d.p.field.value == "plan" && opens(d.p.list[0]) == "Plan"
+    send(mut w, mut d, .Key { key: .Down })
+    assert d.p.at == 1
+    send(mut w, mut d, .Key { key: char_key('p'), mods: ui.Mods { ctrl: true } })
+    send(mut w, mut d, .Key { key: .Tab })
+    send(mut w, mut d, .Key { key: .Enter })
+    assert d.last == .Some(.Open { name: "Planning", line: .None })
+    send(mut w, mut d, .Commit { text: "n" })
+    assert d.p.field.value == "plann"
+    send(mut w, mut d, .Down { x: 200.0, y: 120.0 })
+    send(mut w, mut d, .Up { x: 200.0, y: 120.0 })
+    assert w.focused() == box && d.last != .Some(.Close)
+    d.p.field.set("plan")
+    d.p.fill(d.l)
+    // Between the box and the list is still inside, and the box keeps the keyboard.
+    send(mut w, mut d, .Down { x: 500.0, y: 98.0 + BOX_HEIGHT + 2.0 })
+    send(mut w, mut d, .Up { x: 500.0, y: 98.0 + BOX_HEIGHT + 2.0 })
+    assert w.focused() == box && d.last != .Some(.Close)
+    let first = 98.0 + BOX_HEIGHT + 1.0 + LIST_PAD + CHOICE_HEIGHT / 2.0
+    send(mut w, mut d, .Move { x: 500.0, y: first })
+    assert d.p.at == 0
+    send(mut w, mut d, .Down { x: 500.0, y: first })
+    send(mut w, mut d, .Up { x: 500.0, y: first })
+    assert d.last == .Some(.Open { name: "Plan", line: .None })
+    send(mut w, mut d, .Down { x: 20.0, y: 20.0 })
+    send(mut w, mut d, .Up { x: 20.0, y: 20.0 })
+    assert d.last == .Some(.Close)
+    d.last = .None
+    send(mut w, mut d, .Key { key: .Escape })
+    assert d.last == .Some(.Close)
+}

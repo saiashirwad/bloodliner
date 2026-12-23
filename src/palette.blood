@@ -1,0 +1,657 @@
+/// One box for everything: finding notes, commands and lines of text, and asking for a name. What's
+/// typed decides what's listed, and each thing listed already knows what choosing it does.
+namespace bloodliner
+
+// Commands
+
+@derive(Copy, Eq, Show)
+pub enum Command {
+    Find, NewNote, NewFolder, Today, Rename, Move, Delete, Back, Forward, Sidebar, FollowLink, ZoomIn, ZoomOut
+    FoldAll, UnfoldAll, Task, Bullet, Number, Plain, Bold, Italic, Code, Strike, Highlight, Picture, Reveal
+    OpenFolder, Undo, Redo
+}
+
+/// Every command, what it's called, and its shortcuts. The first shortcut is the one that's shown.
+const COMMANDS: [(Command, str, str); 29] = [
+    (.Find, "Find", "⌘K ⌘P")
+    (.NewNote, "New note", "⌘N")
+    (.NewFolder, "New folder", "")
+    (.Today, "Today's note", "⌘D")
+    (.Rename, "Rename note", "⌘R")
+    (.Move, "Move note", "⇧⌘M")
+    (.Delete, "Delete note", "")
+    (.Back, "Go back", "⌘[")
+    (.Forward, "Go forward", "⌘]")
+    (.Sidebar, "Show or hide sidebar", "⌘\\")
+    (.FollowLink, "Follow link", "⌘O")
+    (.ZoomIn, "Zoom in", "⌘.")
+    (.ZoomOut, "Zoom out", "⌘,")
+    (.FoldAll, "Fold all", "")
+    (.UnfoldAll, "Unfold all", "")
+    (.Task, "Task", "⌘⏎")
+    (.Bullet, "Bullet", "⇧⌘8")
+    (.Number, "Numbered list", "⇧⌘7")
+    (.Plain, "Plain text", "⇧⌘0")
+    (.Bold, "Bold", "⌘B")
+    (.Italic, "Italic", "⌘I")
+    (.Code, "Code", "⌘E")
+    (.Strike, "Strikethrough", "⇧⌘S")
+    (.Highlight, "Highlight", "⇧⌘H")
+    (.Picture, "Insert picture", "")
+    (.Reveal, "Show in Finder", "")
+    (.OpenFolder, "Open another folder", "")
+    (.Undo, "Undo", "⌘Z")
+    (.Redo, "Redo", "⇧⌘Z")
+]
+
+pub fn Command.title(c: Command) -> str {
+    for (command, title, _) in COMMANDS { if command == c { return title.clone() } }
+    ""
+}
+
+/// How the shortcut is written, such as "⇧⌘M". Empty, if there isn't one.
+pub fn Command.shortcut(c: Command) -> str {
+    for (command, _, keys) in COMMANDS { if command == c { return std.text.split(keys, " ")[0].clone() } }
+    ""
+}
+
+pub fn Command.from_key(key: ui.KeyIn, mods: ui.Mods) -> Option<Command> {
+    if !mods.cmd { return .None }
+    let pressed = key_name(key, mods)
+    if pressed.len() == 0 { return .None }
+    for (command, _, keys) in COMMANDS { if std.text.split(keys, " ").contains(pressed) { return .Some(command) } }
+    .None
+}
+
+/// A key the way the table writes it. With ⌘ held, macOS reports the key without Shift applied, so
+/// ⇧⌘8 comes in as an 8 and not as a star.
+fn key_name(key: ui.KeyIn, mods: ui.Mods) -> str {
+    let name = match key {
+        .Enter => "⏎"
+        .Char { ch } => std.text.upper(std.text.from_scalar(ch))
+        _ => return ""
+    }
+    "${if mods.ctrl { "⌃" } else { "" }}${if mods.opt { "⌥" } else { "" }}${if mods.shift { "⇧" } else { "" }}${if mods.cmd { "⌘" } else { "" }}$name"
+}
+
+// Matching
+
+/// Looks for typed words in names. Capitals and the order of the words don't matter.
+struct Finder { matcher: fuzzy.Matcher, words: Vec<str> }
+
+/// What a word earns for being in a note's title and not only in its folder.
+const IN_TITLE: i64 = 8
+const EXACTLY: i64 = 1000
+
+fn Finder.of(typed: str) -> Finder {
+    let words: Vec<str> = []
+    for word in std.text.split(typed.trim(), " ") { if word.len() > 0 { words.push(word.clone()) } }
+    Finder { matcher: fuzzy.Matcher.new(.Insensitive), words }
+}
+
+/// How well a word fits. Letters scattered all over the text don't count, or a short word would be
+/// in nearly everything.
+fn Finder.fit(mut f: Finder, word: u64, text: str) -> Option<i64> {
+    let score = f.matcher.score_only_folded(f.words[word], text, .Fold)?
+    if score * 10 >= together(f.words[word]) * 6 { .Some(score) } else { .None }
+}
+
+/// The least a word scores when all its letters are next to each other.
+fn together(word: str) -> i64 { word.len().to_i64() * 26 - 12 }
+
+/// Nothing, unless every word fits.
+fn Finder.score(mut f: Finder, text: str) -> Option<i64> {
+    let sum: i64 = 0
+    for w in 0..f.words.len() { sum += f.fit(w, text)? }
+    .Some(sum)
+}
+
+/// The same for a note, whose words can be in its title or anywhere in its path.
+fn Finder.score_note(mut f: Finder, name: str) -> Option<i64> {
+    let title: view str = title_of(name)
+    let sum: i64 = 0
+    for w in 0..f.words.len() {
+        sum += if f.fit(w, title) is .Some(s) { s + IN_TITLE } else { f.fit(w, name)? }
+    }
+    .Some(sum)
+}
+
+/// Which bytes matched.
+fn Finder.hits(mut f: Finder, text: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for w in 0..f.words.len() { f.add_hits(w, text, mut out) }
+    out
+}
+
+fn Finder.add_hits(mut f: Finder, word: u64, text: str, mut out: Vec<u64>) {
+    let _ = f.matcher.match_indices_folded_into(f.words[word], text, .Fold, mut out)
+}
+
+/// Which bytes matched in a note's title, and which in its folder.
+fn Finder.note_hits(mut f: Finder, name: str) -> (Vec<u64>, Vec<u64>) {
+    let start = after_folder(name)
+    let title: Vec<u64> = []
+    let folder: Vec<u64> = []
+    for w in 0..f.words.len() {
+        if f.fit(w, name[start..]) is .Some(_) { f.add_hits(w, name[start..], mut title); continue }
+        let path: Vec<u64> = []
+        f.add_hits(w, name, mut path)
+        for at in path { if at >= start { title.push(at - start) } else { folder.push(at) } }
+    }
+    (title, folder)
+}
+
+// What's listed
+
+pub struct Choice {
+    /// What kind of thing it is: > for a command, # for a tag, ¶ for a line, + for something new.
+    sign: str = ""
+    text: str
+    hits: Vec<u64> = []
+    /// What's on the right: a folder, a note or a shortcut.
+    side: str = ""
+    side_hits: Vec<u64> = []
+    /// What choosing it does. Nothing, if it's only there to say something, and
+    /// then it's the only thing listed.
+    act: Option<PaletteAct> = .None
+}
+
+pub enum Ask {
+    Find
+    NewNote { folder: str }
+    NewFolder { folder: str }
+    Rename { name: str, folder: bool }
+    Move { name: str, folder: bool }
+}
+
+/// `Close` is the only one that means nothing was chosen. The palette is done after any of them.
+@derive(Eq, Show)
+pub enum PaletteAct {
+    Close
+    Run { command: Command }
+    Open { name: str, line: Option<u64> }
+    Create { name: str }
+    CreateFolder { name: str }
+    Rename { from: str, to: str, folder: bool }
+}
+
+pub enum PaletteMsg {
+    Type { change: ui.FieldChange }
+    Step { down: bool }
+    Enter
+    Point { at: u64 }
+    Pick { at: u64 }
+    Scroll { by: f32 }
+    Close
+}
+
+pub struct Palette {
+    ask: Ask
+    field: ui.TextField = ui.TextField {}
+    list: Vec<Choice> = []
+    /// Which one is selected.
+    at: u64 = 0
+    /// The first one that's showing.
+    top: u64 = 0
+    /// How far the wheel has turned since it last moved the list by a whole row.
+    turned: f32 = 0.0
+    recent: Vec<str> = []
+}
+
+/// How many are listed at most, and how many fit at once.
+const MOST_CHOICES: u64 = 60
+const CHOICES_SHOWING: u64 = 10
+const MOST_RECENT: u64 = 6
+
+pub fn Palette.open(ask: Ask, l: Library, recent: Vec<str>) -> Palette {
+    let p = Palette { ask: ask.clone(), recent: recent.clone() }
+    match ask {
+        .NewNote { folder } | .NewFolder { folder } => if folder.len() > 0 { p.field.set("$folder/") }
+        .Rename { name, .. } => { p.field.set(name); p.field.select(after_folder(name), name.len()) }
+        _ => {}
+    }
+    p.fill(l)
+    p
+}
+
+pub fn Palette.on(mut p: Palette, move msg: PaletteMsg, l: Library) -> Option<PaletteAct> {
+    match move msg {
+        .Type { change } => {
+            let before = p.field.value.clone()
+            let _ = p.field.apply_change(change)
+            if p.field.value != before { p.fill(l) }
+        }
+        .Step { down } => p.step(down)
+        .Point { at } => if at < p.list.len() { p.at = at }
+        .Scroll { by } => p.scroll(by)
+        .Enter => return p.act(p.at)
+        .Pick { at } => return p.act(at)
+        .Close => return .Some(.Close)
+    }
+    .None
+}
+
+fn Palette.act(p: Palette, at: u64) -> Option<PaletteAct> { if at < p.list.len() { p.list[at].act.clone() } else { .None } }
+
+/// Goes round from the last to the first and back, so making a note is one step up from the top.
+fn Palette.step(mut p: Palette, down: bool) {
+    let n = p.list.len()
+    if n == 0 { return }
+    p.at = if down { (p.at + 1) % n } else { (p.at + n - 1) % n }
+    if p.at < p.top { p.top = p.at }
+    if p.at >= p.top + CHOICES_SHOWING { p.top = p.at + 1 - CHOICES_SHOWING }
+}
+
+/// Moves the list under the mouse. The selection stays among the ones that show.
+fn Palette.scroll(mut p: Palette, by: f32) {
+    if p.list.len() <= CHOICES_SHOWING { return }
+    p.turned += by
+    while p.turned >= CHOICE_HEIGHT { p.turned -= CHOICE_HEIGHT; if p.top + CHOICES_SHOWING < p.list.len() { p.top += 1 } }
+    while p.turned <= -CHOICE_HEIGHT { p.turned += CHOICE_HEIGHT; if p.top > 0 { p.top -= 1 } }
+    p.at = std.num.max(p.top, std.num.min(p.at, p.top + CHOICES_SHOWING - 1))
+}
+
+fn Palette.fill(mut p: Palette, l: Library) {
+    let typed = p.field.value.clone()
+    p.list = match p.ask {
+        .Find => list_found(l, typed, p.recent)
+        .NewNote { .. } => name_note(l, typed)
+        .NewFolder { .. } => name_folder(l, typed)
+        .Rename { name, folder } => rename_to(l, name, folder, typed)
+        .Move { name, folder } => move_to(l, name, folder, typed)
+    }
+    p.top = 0
+    p.turned = 0.0
+    p.at = 0
+}
+
+// Finding
+
+@derive(Copy)
+enum Thing { Note { i: u64 }, Command { command: Command }, Line { i: u64 } }
+
+/// `late` settles ties: recent notes first, and then the shortest name.
+@derive(Copy)
+struct Found { score: i64, late: u64, thing: Thing }
+
+fn list_found(l: Library, typed: str, recent: Vec<str>) -> Vec<Choice> {
+    if typed.starts_with(">") { return find_commands(typed[1..]) }
+    if typed.starts_with("#") { return find_tag(l, typed.trim()) }
+    if typed.trim().len() > 0 { return find_all(l, typed.trim(), recent) }
+    let out: Vec<Choice> = []
+    let f = Finder.of("")
+    for i in still_there(l, recent) { out.push(note_choice(l, i, mut f)) }
+    for c in find_commands("") { out.push(c.clone()) }
+    out
+}
+
+/// The latest few that are still there.
+fn still_there(l: Library, recent: Vec<str>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for name in recent {
+        if out.len() == MOST_RECENT { break }
+        if l.find(name) is .Some(i) && !out.contains(i) { out.push(i) }
+    }
+    out
+}
+
+fn find_all(l: Library, typed: str, recent: Vec<str>) -> Vec<Choice> {
+    let f = Finder.of(typed)
+    let found: Vec<Found> = []
+    let want = std.text.lower(typed)
+    let latest = still_there(l, recent)
+    for i in 0..l.notes.len() {
+        let name = l.notes[i].name
+        let .Some(score) = f.score_note(name) else { continue }
+        let late = latest.index_of(i) ?? MOST_RECENT + title_of(name).len()
+        if is_called(name, want) { score += EXACTLY }
+        found.push(Found { score, late, thing: .Note { i } })
+    }
+    add_commands(mut f, want, mut found)
+    // One letter is on nearly every line.
+    let lines = if letters_in(typed) > 1 { l.search(typed, 100) } else { [] }
+    for i in 0..lines.len() { found.push(Found { score: line_score(f), late: i, thing: .Line { i } }) }
+    sort_found(mut found)
+    let out: Vec<Choice> = []
+    for at in found {
+        if out.len() == MOST_CHOICES { break }
+        out.push(match at.thing {
+            .Note { i } => note_choice(l, i, mut f)
+            .Command { command } => command_choice(command, mut f)
+            .Line { i } => line_choice(lines[i], "¶", typed)
+        })
+    }
+    if new_note(l, typed) is .Some(c) { out.push(c) }
+    out
+}
+
+fn is_called(name: str, want: str) -> bool { std.text.lower(title_of(name)) == want || std.text.lower(name) == want }
+
+/// A line has what was typed word for word, so it beats most names that only have the letters here
+/// and there. A name with the whole words in it beats any line.
+fn line_score(f: Finder) -> i64 {
+    let sum: i64 = -2
+    for word in f.words { sum += together(word) }
+    sum
+}
+
+fn sort_found(mut found: Vec<Found>) {
+    found.sort_by { (a: Found, b: Found) -> Ordering => if a.score != b.score { b.score.cmp(a.score) } else { a.late.cmp(b.late) } }
+}
+
+fn find_commands(typed: str) -> Vec<Choice> {
+    let f = Finder.of(typed)
+    let found: Vec<Found> = []
+    add_commands(mut f, std.text.lower(typed.trim()), mut found)
+    sort_found(mut found)
+    let out: Vec<Choice> = []
+    for at in found { if at.thing is .Command { command } { out.push(command_choice(command, mut f)) } }
+    out
+}
+
+/// Finding is what the palette is already doing, so that one isn't listed.
+fn add_commands(mut f: Finder, want: str, mut found: Vec<Found>) {
+    let late: u64 = 0
+    for (command, title, _) in COMMANDS {
+        late += 1
+        if command == .Find { continue }
+        let .Some(score) = f.score(title) else { continue }
+        // A note with exactly this name still comes before the command.
+        if std.text.lower(title) == want { score += EXACTLY / 2 }
+        found.push(Found { score, late, thing: .Command { command } })
+    }
+}
+
+/// Lines with a tag that starts with what's typed.
+fn find_tag(l: Library, typed: str) -> Vec<Choice> {
+    let out: Vec<Choice> = []
+    let want = std.text.lower(typed)
+    for e in l.notes {
+        // Most notes don't have it at all, so ask the whole text before going line by line.
+        if (try std.text.find_fold_from(e.text, typed, 0)).ok() is .None { continue }
+        let fenced = false
+        let n: u64 = 0
+        for line in split_lines(e.text) {
+            if is_fence(line) { fenced = !fenced }
+            else if !fenced && line.contains("#") && has_tag(line, want) {
+                if out.len() == MOST_CHOICES { return out }
+                out.push(line_choice(Place { name: e.name.clone(), line: n, text: tagged_text(line) }, "#", typed))
+            }
+            n += 1
+        }
+    }
+    out
+}
+
+fn has_tag(line: str, want: str) -> bool {
+    for link in read_inline(line, .None).links {
+        if link.target is .Tag(tag) && std.text.lower(tag).starts_with(want) { return true }
+    }
+    false
+}
+
+/// A line without its bullet. `bare` takes the # off a tag at the start, so that's put back.
+fn tagged_text(line: str) -> str {
+    let text = bare(line)
+    if line.trim_end().ends_with("#$text") { "#$text" } else { text }
+}
+
+fn note_choice(l: Library, i: u64, mut f: Finder) -> Choice {
+    let name = l.notes[i].name
+    let (hits, side_hits) = f.note_hits(name)
+    Choice {
+        text: title_of(name).to_owned(), hits, side: folder_of(name).to_owned(), side_hits
+        act: .Some(.Open { name: name.clone(), line: .None })
+    }
+}
+
+fn command_choice(command: Command, mut f: Finder) -> Choice {
+    let title = command.title()
+    Choice { sign: ">", hits: f.hits(title), text: title, side: command.shortcut(), act: .Some(.Run { command }) }
+}
+
+/// How much of a line shows before the part that matched.
+const LINE_LEAD: u64 = 24
+
+fn line_choice(place: Place, sign: str, typed: str) -> Choice {
+    let c = Choice { sign: sign.clone(), text: place.text.clone(), side: title_of(place.name).to_owned(), act: .Some(.Open { name: place.name.clone(), line: .Some(place.line) }) }
+    let .Some(at) = (try std.text.find_fold_from(place.text, typed, 0)).ok() else { return c }
+    let from: u64 = 0
+    let skip = letters_in(place.text[0..at])
+    if skip > LINE_LEAD {
+        for _ in 0..skip - LINE_LEAD { from = place.text.next_grapheme(from) }
+        c.text = "…${place.text[from..]}"
+    }
+    let shift = if from > 0 { "…".len() } else { 0 }
+    let end = at
+    for _ in 0..letters_in(typed) { if end < place.text.len() { end = place.text.next_grapheme(end) } }
+    for i in at..end { c.hits.push(i - from + shift) }
+    c
+}
+
+// Naming
+
+fn hint(text: str) -> Vec<Choice> { [Choice { text: text.clone() }] }
+
+/// The name that typing this gives. Folders that are there already keep their capitals, because to
+/// macOS "work" and "Work" are one folder.
+fn settle_name(l: Library, typed: str) -> Option<str> {
+    let name = clean_name(typed)?
+    let up = folder_of(name).to_owned()
+    while up.len() > 0 {
+        if find_folder(l, up) is .Some(real) { return .Some("$real${name[up.len()..]}") }
+        up = folder_of(up).to_owned()
+    }
+    .Some(name)
+}
+
+fn find_folder(l: Library, name: str) -> Option<str> {
+    let want = std.text.lower(name)
+    for f in l.folders { if std.text.lower(f) == want { return .Some(f.clone()) } }
+    .None
+}
+
+fn is_taken(l: Library, name: str, folder: bool) -> bool {
+    if folder { find_folder(l, name) is .Some(_) } else { l.find(name) is .Some(_) }
+}
+
+/// Offers to make a note. Nothing, if there's already one with that title.
+fn new_note(l: Library, typed: str) -> Option<Choice> {
+    let name = settle_name(l, typed)?
+    let want = std.text.lower(name)
+    for e in l.notes { if is_called(e.name, want) { return .None } }
+    .Some(Choice { sign: "+", text: name.clone(), side: "New note", act: .Some(.Create { name }) })
+}
+
+const HOW_TO_NAME: str = "A slash puts it in a folder"
+
+fn name_note(l: Library, typed: str) -> Vec<Choice> {
+    let .Some(name) = settle_name(l, typed) else { return hint(HOW_TO_NAME) }
+    if typed.trim().ends_with("/") { return hint(HOW_TO_NAME) }
+    if l.find(name) is .Some(i) {
+        let there = l.notes[i].name
+        return [Choice { text: there.clone(), side: "Open this one", act: .Some(.Open { name: there.clone(), line: .None }) }]
+    }
+    [Choice { sign: "+", text: name.clone(), side: "New note", act: .Some(.Create { name }) }]
+}
+
+fn name_folder(l: Library, typed: str) -> Vec<Choice> {
+    let .Some(name) = settle_name(l, typed) else { return hint(HOW_TO_NAME) }
+    if typed.trim().ends_with("/") { return hint(HOW_TO_NAME) }
+    if is_taken(l, name, true) { return hint("There's already a folder with this name") }
+    [Choice { sign: "+", text: name.clone(), side: "New folder", act: .Some(.CreateFolder { name }) }]
+}
+
+fn rename_to(l: Library, from: str, folder: bool, typed: str) -> Vec<Choice> {
+    let .Some(to) = settle_name(l, typed) else { return hint(HOW_TO_NAME) }
+    if typed.trim().ends_with("/") { return hint(HOW_TO_NAME) }
+    if to == from { return [Choice { text: to, side: "Keep this name", act: .Some(.Close) }] }
+    let same = std.text.lower(to) == std.text.lower(from)
+    if folder && is_in(std.text.lower(to), std.text.lower(from)) { return hint("A folder can't go inside itself") }
+    if !same && is_taken(l, to, folder) { return hint("There's already a ${if folder { "folder" } else { "note" }} with this name") }
+    [Choice { text: to.clone(), side: "Rename", act: .Some(.Rename { from: from.clone(), to, folder }) }]
+}
+
+/// The folders something can go in, leaving out any that have one with its name already, then a new one if that's what was typed.
+fn move_to(l: Library, name: str, folder: bool, typed: str) -> Vec<Choice> {
+    let f = Finder.of(typed)
+    let want = std.text.lower(typed.trim())
+    let title = title_of(name).to_owned()
+    let found: Vec<Found> = []
+    let folders: Vec<str> = [""]
+    for x in l.folders { folders.push(x.clone()) }
+    for i in 0..folders.len() {
+        let to = folders[i]
+        if to == folder_of(name) || (folder && (to == name || is_in(to, name))) { continue }
+        if is_taken(l, join_name(to, title), folder) { continue }
+        let .Some(score) = f.score(folder_label(to)) else { continue }
+        if std.text.lower(to) == want { score += EXACTLY }
+        found.push(Found { score, late: i, thing: .Note { i } })
+    }
+    sort_found(mut found)
+    let out: Vec<Choice> = []
+    for at in found {
+        if at.thing is .Note { i } {
+            let label = folder_label(folders[i])
+            let to = join_name(folders[i], title)
+            out.push(Choice { hits: f.hits(label), text: label, act: .Some(.Rename { from: name.clone(), to, folder }) })
+        }
+    }
+    if new_home(l, name, folder, typed) is .Some(c) { out.push(c) }
+    if out.len() > 0 { return out }
+    hint(if want.len() == 0 { "No other folders. Type a name to make one" } else { "It can't go there" })
+}
+
+fn folder_label(folder: str) -> str { if folder.len() == 0 { "Not in a folder" } else { folder.clone() } }
+
+fn new_home(l: Library, name: str, folder: bool, typed: str) -> Option<Choice> {
+    let home = settle_name(l, typed)?
+    if is_taken(l, home, true) || (folder && is_in(std.text.lower(home), std.text.lower(name))) { return .None }
+    let title = title_of(name).to_owned()
+    let to = join_name(home, title)
+    .Some(Choice { sign: "+", text: home, side: "New folder", act: .Some(.Rename { from: name.clone(), to, folder }) })
+}
+
+// Drawing
+
+const PALETTE_WIDTH: f32 = 640.0
+const BOX_HEIGHT: f32 = 52.0
+const CHOICE_HEIGHT: f32 = 34.0
+/// Around the list, and between it and the edges of the window.
+const LIST_PAD: f32 = 6.0
+const PALETTE_MARGIN: f32 = 24.0
+const PALETTE_TEXT: f32 = 13.0
+/// The most letters on the right of a row.
+const SIDE_LETTERS: u64 = 26
+
+/// The text box's id, given the id of the scope it's drawn in, so the app can focus it.
+pub fn palette_box(scope: ui.Id) -> ui.Id { scope.child("palette").child("panel").child("box") }
+
+/// A click anywhere takes the keyboard away from the box, and this can't give it back. So the app
+/// should focus `palette_box` after every message while the palette is open.
+pub fn draw_palette(p: Palette, mut v: ui.View<PaletteMsg>) {
+    let (wide, tall) = (v.width(), v.height())
+    let w = std.num.max(std.num.min(PALETTE_WIDTH, wide - PALETTE_MARGIN * 2.0), 200.0)
+    let y = std.num.max(std.num.min(tall * 0.14, 120.0), PALETTE_MARGIN)
+    let room = ((tall - y - PALETTE_MARGIN - BOX_HEIGHT - LIST_PAD * 2.0) / CHOICE_HEIGHT).floor()
+    let most = std.num.min(CHOICES_SHOWING, std.num.max(room, 1.0).to_u64())
+    let n = std.num.min(p.list.len(), most)
+    let first = if p.at >= p.top + n && n > 0 { p.at + 1 - n } else { std.num.min(p.top, p.list.len() - n) }
+    let h = BOX_HEIGHT + if n > 0 { n.to_f32() * CHOICE_HEIGHT + LIST_PAD * 2.0 + 1.0 } else { 0.0 }
+    let panel = ui.Rect.new((wide - w) / 2.0, y, w, h)
+    let shade = v.style(ui.Style { overlay: true, bg: .Some(ink(BLACK, 0.6)) })
+    let frame = v.style(ui.Style { bg: .Some(ink(PANEL)), border: .Some(ink(EDGE)), border_w: 1.0, radius: 8.0, clip_children: true })
+    let line = v.style(ui.Style { bg: .Some(ink(EDGE)) })
+    v.stack("palette", ui.Box { style: shade, w: .Fill, h: .Fill, pad: ui.Insets { left: panel.x, top: panel.y } }) { mut v =>
+        v.col("panel", ui.Box { style: frame, w: .Fixed(w), h: .Fixed(h) }) { mut v =>
+            bind_keys(mut v)
+            draw_box(p, mut v)
+            if n > 0 {
+                v.rect("line", ui.Box { style: line, h: .Fixed(1.0) })
+                v.col("list", ui.Box { pad: ui.Insets.all(LIST_PAD) }) { mut v =>
+                    for i in first..first + n { draw_choice(p, i, w - LIST_PAD * 2.0, mut v) }
+                }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind {
+        .Down { .. } => {
+            if !panel.contains(e.x, e.y) { .Send(.Close) }
+            else if e.y < panel.y + BOX_HEIGHT { .Pass }
+            else { .Send(.Point { at: p.at }) }
+        }
+        _ => .Pass
+    } }
+}
+
+/// Called inside the shade, because the shade keeps keys from everything under it.
+fn bind_keys(mut v: ui.View<PaletteMsg>) {
+    v.key(.Up, ui.Mods {}, .Step { down: false })
+    v.key(.Down, ui.Mods {}, .Step { down: true })
+    v.key(.Char { ch: 'p' }, ui.Mods { ctrl: true }, .Step { down: false })
+    v.key(.Char { ch: 'n' }, ui.Mods { ctrl: true }, .Step { down: true })
+    v.key(.Tab, ui.Mods { shift: true }, .Step { down: false })
+    v.key(.Tab, ui.Mods {}, .Step { down: true })
+    v.key(.Enter, ui.Mods {}, .Enter)
+    v.key(.Escape, ui.Mods {}, .Close)
+}
+
+fn draw_box(p: Palette, mut v: ui.View<PaletteMsg>) {
+    let label = match p.ask {
+        .Find => "Find a note, a line or a command"
+        .NewNote { .. } => "Name the new note"
+        .NewFolder { .. } => "Name the new folder"
+        .Rename { name, .. } => "A new name for ${title_of(name)}"
+        .Move { name, .. } => "Move ${title_of(name)} to"
+    }
+    let clear = ui.Color.clear()
+    let style = v.style(ui.Style {
+        pad: ui.Insets { left: 18.0, right: 18.0 }, font: mono(15.0), color: .Some(ink(WHITE)), caret_ink: .Some(ink(RED))
+        bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), border: .Some(clear)
+    })
+    v.text_field("box", label, p.field, ui.FieldSpec { h: .Fixed(BOX_HEIGHT), style }) { move change => PaletteMsg.Type { change } }
+}
+
+fn draw_choice(p: Palette, i: u64, w: f32, mut v: ui.View<PaletteMsg>) {
+    let c = p.list[i]
+    let on = i == p.at && c.act is .Some(_)
+    let dim = c.act is .None
+    let style = v.style(ui.Style { bg: .Some(if on { ink(RED) } else { ui.Color.clear() }), radius: 5.0, pad: ui.Insets { left: 12.0, right: 12.0 } })
+    let side = clip(c.side, SIDE_LETTERS)
+    let letters = ((w - 24.0 - 22.0) / (PALETTE_TEXT * LETTER)).floor().to_u64() - letters_in(side) - 2
+    v.row_at("choice", i, ui.Box { style, h: .Fixed(CHOICE_HEIGHT), align: .Center }) { mut v =>
+        let sign = v.style(ui.Style { font: mono(PALETTE_TEXT), color: .Some(ink(if on { BLACK } else { GREY })) })
+        v.text_box("sign", c.sign, .Fixed(22.0), .Hug, sign)
+        draw_marked("text", c.text, c.hits, letters, PALETTE_TEXT, if on { BLACK } else if dim { GREY } else { WHITE }, on, mut v)
+        v.space()
+        draw_marked("side", c.side, c.side_hits, SIDE_LETTERS, PALETTE_TEXT, if on { BLACK } else { GREY }, on, mut v)
+    }
+    v.describe(if on { ui.SELECTED } else { 0 }, "")
+    if dim { return }
+    v.on_click(.Pick { at: i })
+    v.on_input { move e => match e.kind {
+        .Move => if on { .Pass } else { .Send(.Point { at: i }) }
+        .Wheel { dy, .. } => .Send(.Scroll { by: dy })
+        _ => .Pass
+    } }
+}
+
+/// Text with the letters that matched standing out: bold, and red unless they're on red already.
+fn draw_marked<Msg>(key: str, text: str, hits: Vec<u64>, most: u64, size: f32, color: u32, on_red: bool, mut v: ui.View<Msg>) {
+    let shown = clip(text, most)
+    let kept = if shown.len() < text.len() || shown != text { shown.len() - "…".len() } else { shown.len() }
+    let plain = v.style(ui.Style { font: mono(size), color: .Some(ink(color)) })
+    let strong = v.style(ui.Style { font: mono(size, BOLD), color: .Some(ink(if on_red { BLACK } else { RED })) })
+    v.row(key, ui.Box { w: .Hug }) { mut v =>
+        let from: u64 = 0
+        let part: u64 = 0
+        while from < shown.len() {
+            let hit = from < kept && hits.contains(from)
+            let to = shown.next_grapheme(from)
+            while to < shown.len() && (to < kept && hits.contains(to)) == hit { to = shown.next_grapheme(to) }
+            v.item_styled(part, shown[from..to], if hit { strong } else { plain })
+            part += 1
+            from = to
+        }
+    }
+}
