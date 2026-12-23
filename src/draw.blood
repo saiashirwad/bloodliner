@@ -283,6 +283,7 @@ fn draw_typing(a: App, mut v: ui.View<Msg>) {
                     .Key { key, .. } if ours(key, e.mods) => .Send(.Key { key, mods: e.mods })
                     .Composing { text, caret } => .Send(.Compose { text: move text, caret })
                     .Down { .. } => .Take
+                    .Blur => .Send(.Blur)
                     _ => .Pass
                 }
             }

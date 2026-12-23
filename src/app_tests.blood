@@ -1,0 +1,217 @@
+/// The whole app, run the way the window runs it but without one: real `draw`, real `on`, and a disk,
+/// a clock and a Trash that are only pretend. The first half says what has to be true whatever
+/// anyone does, and tries long runs of anything. The second half is what people do every day.
+namespace bloodliner
+
+const HOME: str = "/notes"
+
+/// A Trash you can look in, so a deleted note still counts as somewhere.
+layer Trash.Kept: Trash needs { std.sys.Fs } {
+    fn put(path: str) fails { std.sys.IoError } {
+        std.sys.Fs.make_dir_all("/trash")?
+        let n: u64 = 1
+        while std.sys.Fs.exists("/trash/$n")? { n += 1 }
+        std.sys.Fs.rename(path, "/trash/$n")?
+    }
+}
+
+/// Messages wait here until the kit is done with an event, because applying them touches files.
+struct Stage { app: App = App {}, inbox: Vec<Msg> = [] }
+
+struct Due { at: u64, msg: Msg }
+
+struct Bench {
+    stage: Stage = Stage {}
+    scene: ui.Scene<Msg>
+    shell: ui.FakeShell = ui.FakeShell {}
+    later: Vec<Due> = []
+    now: u64 = 1_000_000_000
+    clip: str = ""
+}
+
+fn paint_stage(d: Stage, mut v: ui.View<Msg>) { draw(d.app, mut v) }
+fn queue(mut d: Stage, move m: Msg, move c: ui.Cmds<Msg>) -> ui.Cmds<Msg> { d.inbox.push(move m); move c }
+
+fn Bench.open(name: str) -> Bench needs { World } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(HOME)?
+    let scene = ui.Scene.open<Msg>(1024, 1040.0, 720.0)
+    scene.prefer(.Instant)
+    let b = Bench { scene: move scene }
+    b.stage.app.open_library(HOME, name)?
+    b.give(.Look)
+    b
+}
+
+fn Bench.step(mut b: Bench) { b.scene.invalidate(); let _ = b.scene.step_with(b.stage, mut b.shell, ui.OutlineText {}, paint_stage) }
+
+/// Something the kit sends, such as a key.
+fn Bench.send(mut b: Bench, ev: ui.Input) needs { World } { b.scene.input_with(mut b.stage, ev, paint_stage, queue); b.settle() }
+
+/// Something the app gets told directly.
+fn Bench.give(mut b: Bench, move msg: Msg) needs { World } { b.stage.inbox.push(move msg); b.settle() }
+
+/// What `main.blood` does after every event, until there's nothing left to do.
+fn Bench.settle(mut b: Bench) needs { World } {
+    let focus = ui.Id.none()
+    while b.stage.inbox.len() > 0 {
+        for m in move std.mem.replace(mut b.stage.inbox, []) {
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut b.stage.app, move m, mut cmds)
+            while move (cmds.pop()) is .Some(e) {
+                match move e {
+                    .Focus { key } => focus = key
+                    .After { delay_ns, msg } => b.later.push(Due { at: b.now + delay_ns, msg: move msg })
+                    _ => {}
+                }
+            }
+            match move std.mem.replace(mut b.stage.app.errand, .None) {
+                .Some(.Copy { text }) => b.clip = text.clone()
+                .Some(.Paste) => b.stage.inbox.push(.Paste { text: b.clip.clone() })
+                _ => {}
+            }
+        }
+        // Letters outside the typeface are all this wide here.
+        for letter in b.stage.app.strangers() { b.stage.app.widths.odd.insert(letter.clone(), 1.2); b.stage.app.lay_out() }
+    }
+    b.step()
+    if !focus.is_none() && b.scene.focused() != focus { b.scene.input_with(mut b.stage, .Focus { id: focus }, paint_stage, queue); b.step() }
+}
+
+/// Lets time pass, a bit at a time, looking at the folder every two seconds as the window does.
+fn Bench.wait(mut b: Bench, ms: u64) needs { World } {
+    let end = b.now + ms * 1_000_000
+    while b.now < end {
+        let before = b.now
+        b.now = std.num.min(end, b.now + 50_000_000)
+        b.send(.Tick { now_ns: b.now })
+        let due: Vec<Msg> = []
+        let rest: Vec<Due> = []
+        for d in move std.mem.replace(mut b.later, []) { if d.at <= b.now { due.push(d.msg.clone()) } else { rest.push(move d) } }
+        b.later = move rest
+        for m in move due { b.give(move m) }
+        if before / 2_000_000_000 != b.now / 2_000_000_000 { b.give(.Look) }
+    }
+}
+
+fn Bench.key(mut b: Bench, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { World } { b.send(.Key { key, mods }) }
+fn Bench.cmd(mut b: Bench, c: u32) needs { World } { b.key(.Char { ch: c }, ui.Mods { cmd: true }) }
+
+/// Typing, one letter at a time.
+fn Bench.say(mut b: Bench, text: str) needs { World } {
+    let at: u64 = 0
+    while at < text.len() { let next = text.next_grapheme(at); b.send(.Commit { text: text[at..next].clone() }); at = next }
+}
+
+/// Runs a command the way people do without its shortcut.
+fn Bench.run(mut b: Bench, command: Command) needs { World } { b.give(.Run { command }) }
+
+fn Bench.click(mut b: Bench, x: f32, y: f32) needs { World } {
+    b.now += 600_000_000
+    b.send(.Tick { now_ns: b.now })
+    b.send(.Move { x, y })
+    b.send(.Down { x, y })
+    b.send(.Up { x, y })
+}
+
+/// Where a place in the page is in the window.
+fn Bench.at_text(b: Bench, i: u64, at: u64) -> (f32, f32) {
+    let a = b.stage.app
+    let (x, y, h) = a.page.caret(a.page.find(i) ?? 0, at)
+    (a.page_x() + x, STRIP + y - a.scroll + h / 2.0)
+}
+
+fn Bench.at_bullet(b: Bench, i: u64) -> (f32, f32) {
+    let a = b.stage.app
+    let r = a.page.rows[a.page.find(i) ?? 0]
+    (a.page_x() + r.x + 4.0, STRIP + r.y - a.scroll + r.top + r.line / 2.0)
+}
+
+/// Where a note or folder is in the sidebar.
+fn Bench.at_side(b: Bench, name: str, folder: bool) -> (f32, f32) {
+    let a = b.stage.app
+    let t = a.sidebar.tree(a.library, a.name, a.h)
+    let i = t.rows.find_index { r => r.name == name && r.folder == folder } ?? 99
+    (70.0, t.y_of(i) + ROW / 2.0)
+}
+
+fn Bench.drag(mut b: Bench, from: (f32, f32), to: (f32, f32)) needs { World } {
+    b.now += 600_000_000
+    b.send(.Tick { now_ns: b.now })
+    b.send(.Move { x: from.0, y: from.1 })
+    b.send(.Down { x: from.0, y: from.1 })
+    b.send(.Move { x: (from.0 + to.0) / 2.0, y: (from.1 + to.1) / 2.0 })
+    b.send(.Move { x: to.0, y: to.1 })
+    b.send(.Up { x: to.0, y: to.1 })
+}
+
+/// The rows as they're saved, which is the easiest way to say what should be there.
+fn Bench.rows(b: Bench) -> str { b.stage.app.outline.markdown() }
+fn Bench.here(b: Bench) -> str { b.stage.app.row().text.clone() }
+
+// The pretend disk
+
+fn put(name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "$HOME/$name.md"
+    std.sys.Fs.make_dir_all(folder_of(file).to_owned())?
+    std.sys.Fs.write(file, std.bytes.of_str(text))?
+}
+
+fn says(name: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.read_text("$HOME/$name.md")).ok() ?? "(nothing)" }
+
+/// Every file there is with what it says.
+fn all_files(folder: str, mut out: Vec<(str, str)>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(if folder.len() == 0 { "/" } else { folder.clone() })? {
+        let path = "$folder/${e.name}"
+        if e.kind is .Dir { all_files(path, mut out)? } else { out.push((path.clone(), (try std.sys.Fs.read_text(path)).ok() ?? "")) }
+    }
+}
+
+// What's always true
+
+/// Where the caret is and what it's in. If a key changes any of it, you have to be able to see it.
+fn Bench.place(b: Bench) -> str {
+    let o = b.stage.app.outline
+    "${b.stage.app.name} ${o.rev} ${o.at} ${o.caret} ${o.from} ${b.stage.app.field.selection.anchor}"
+}
+
+/// The first thing that's wrong with the app right now, or nothing.
+fn Bench.wrong(b: Bench, typed: bool) -> str {
+    let a = b.stage.app
+    let o = a.outline
+    if o.at >= o.rows.len() { return "the current row is there" }
+    for r in o.rows { if r.text.contains("\n") { return "a row is one line" } }
+    // The field shows a tab as a space.
+    if a.field.value != std.text.replace(o.rows[o.at].text, "\t", " ") { return "the text field and the outline agree: ${a.field.value} / ${o.rows[o.at].text}" }
+    if !o.selecting() && a.field.selection.caret != o.caret { return "the carets agree: ${a.field.selection.caret} / ${o.caret}" }
+    // The sidebar's menu has the keyboard while it's open.
+    if a.palette is .None && a.sidebar.menu is .None && b.scene.focused() != field_id() { return "the keyboard is in the page" }
+    if a.palette is .Some(_) && b.scene.focused() != palette_box(box_scope()) { return "the keyboard is in the palette" }
+    let again = a.clone()
+    again.lay_out()
+    if again.page.rows.len() != a.page.rows.len() || again.page.height != a.page.height || again.page.count != a.page.count { return "the page is up to date" }
+    for k in 0..a.page.rows.len() {
+        let p = a.page.rows[k]
+        let q = again.page.rows[k]
+        if p.i != q.i || p.y != q.y || p.h != q.h || p.left != q.left || p.flow.runs.len() != q.flow.runs.len() { return "the page is up to date, row $k" }
+    }
+    if a.mentions.len() != a.page.count { return "every link from another note is on the page" }
+    if a.scroll < 0.0 || a.scroll > std.num.max(0.0, a.page.height - a.view_h()) { return "it's scrolled to somewhere on the page" }
+    if a.page.find(o.at) is .None { return "the current row is on the page" }
+    if typed && a.palette is .None && a.hold is .Nothing && !a.sees_caret() { return "you can see the caret" }
+    let listed: u64 = 0
+    for item in a.library.tree([], a.name) { if !item.folder && item.name == a.name { listed += 1 } }
+    if listed != 1 { return "the open note is in the sidebar once, not $listed times: ${a.name}" }
+    ""
+}
+
+// Things that went wrong once
+
+test "a click on an empty part of the sidebar leaves the keyboard in the page" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.click(80.0, 600.0)
+        b.say("b")
+        assert b.rows() == "- ab\n"
+    }
+}

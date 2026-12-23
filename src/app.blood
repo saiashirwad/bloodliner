@@ -21,6 +21,8 @@ pub enum Msg {
     Side { msg: SidebarMsg }
     Box { msg: PaletteMsg }
     Pick { msg: SuggestMsg }
+    /// Something else took the keyboard, such as a click on an empty part of the sidebar.
+    Blur
     Run { command: Command }
     Paste { text: str }
     PastePicture { png: Vec<u8> }
@@ -329,6 +331,8 @@ pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
             }
         }
         .Pick(msg) => a.pick(msg)
+        // Every message ends by giving the keyboard back, and that's all this one is for.
+        .Blur => {}
         .Run(command) => a.run(command)
         .Paste(text) => a.paste(text)
         .PastePicture(png) => a.paste_picture(png)
@@ -957,6 +961,13 @@ fn App.follow(mut a: App) {
     if top < a.scroll { a.scroll = top }
     if y + h + NEAR_EDGE > a.scroll + a.view_h() { a.scroll = y + h + NEAR_EDGE - a.view_h() }
     a.scroll_by(0.0)
+}
+
+/// Whether the caret is on screen. It isn't after you've scrolled away from it.
+fn App.sees_caret(a: App) -> bool {
+    let .Some(k) = a.page.find(a.outline.at) else { return false }
+    let (_, y, h) = a.page.caret(k, a.caret())
+    y >= a.scroll && y + h <= a.scroll + a.view_h()
 }
 
 /// Where the caret is drawn, counting unfinished input.
