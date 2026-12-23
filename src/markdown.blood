@@ -28,7 +28,11 @@ pub fn read_note(text: str) -> Note {
         let line = without_return(raw)
         if line.trim().len() == 0 { rows.push(Row { id, depth: inside(open, columns(line)), mark: .Plain, raw: .Some(raw.clone()) }); continue }
         // The way Logseq marks a folded row.
-        if id > 0 && !rows[id - 1].plain() && line.trim() == FOLDED { rows[id - 1].folded = true; continue }
+        if id > 0 && !rows[id - 1].plain() && line.trim() == FOLDED && rows[id - 1].fold_line is .None {
+            rows[id - 1].folded = true
+            rows[id - 1].fold_line = .Some(raw.clone())
+            continue
+        }
         let l = read_line(line, open)
         if l.mark is .Bullet && !learned.0 { f.bullet = line[l.space.len()..l.space.len() + 1].clone(); learned.0 = true }
         if l.depth > 0 && !(l.mark is .Plain) && !learned.1 {
@@ -50,6 +54,8 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
     let out: str = ""
     let open: Vec<Open> = []
     let numbers = Numbers {}
+    // Whether a fold line written now would fold the row above it.
+    let foldable = false
     for i in 0..rows.len() {
         let r = rows[i]
         let n = numbers.next(r)
@@ -61,23 +67,23 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
                 if f.returns { out.push("\r") }
             }
             out.push("\n")
+            foldable = false
             continue
         }
         let line: str = ""
-        if r.raw is .Some(raw) && read_line(without_return(raw), open).says(r, n) { line = raw.clone() }
+        if r.raw is .Some(raw) && !(foldable && raw.trim() == FOLDED) && read_line(without_return(raw), open).says(r, n) { line = raw.clone() }
         else { line = new_line(r, n, open, f); if f.returns { line.push("\r") } }
         let l = read_line(without_return(line), open)
         out.push(line)
         open.truncate(l.depth)
         if !r.plain() { open.push(Open { column: l.column, width: l.width, space: l.space.clone() }) }
         out.push("\n")
-        if r.folded && !r.plain() && i + 1 < rows.len() && rows[i + 1].depth > r.depth {
-            let me = open[open.len() - 1]
-            out.push(me.space)
-            for _ in 0..me.width { out.push(" ") }
-            out.push(FOLDED)
-            if f.returns { out.push("\r") }
+        foldable = !r.plain()
+        let inside = i + 1 < rows.len() && rows[i + 1].depth > r.depth
+        if r.folded && !r.plain() && (inside || r.fold_line is .Some(_)) {
+            out.push(fold_line(r, open[open.len() - 1], f))
             out.push("\n")
+            foldable = false
         }
     }
     if !f.ends && out.ends_with("\n") {
@@ -87,6 +93,12 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
         if !half && out.ends_with("\r") { out = out[0..out.len() - 1].clone() }
     }
     out
+}
+
+/// The line that says a row is folded, as it was unless the row has moved in or out.
+fn fold_line(r: Row, me: Open, f: Format) -> str {
+    if r.fold_line is .Some(was) && r.raw is .Some(raw) && read_line(without_return(raw), []).space == me.space { return was.clone() }
+    "${me.space}${std.text.repeat(" ", me.width)}$FOLDED${if f.returns { "\r" } else { "" }}"
 }
 
 /// Whether a line still says what a row says.
@@ -175,7 +187,7 @@ fn mark_of(body: str) -> (Mark, u64) {
 /// Plain text that would be read back as something else. A backslash in front keeps it text.
 fn looks_special(text: str) -> bool {
     let body = text.trim_start()
-    body == FOLDED || !(mark_of(body).0 is .Plain) || (text.starts_with("\\") && looks_special(text[1..]))
+    body.trim() == FOLDED || !(mark_of(body).0 is .Plain) || (text.starts_with("\\") && looks_special(text[1..]))
 }
 
 /// The same, for text after a bullet.
@@ -251,7 +263,7 @@ pub fn Outline.copied(o: Outline) -> str {
     let level = o.rows[first].depth
     for i in first..end {
         level = std.num.min(level, o.rows[i].depth)
-        rows.push(Row { depth: o.rows[i].depth - level, raw: .None, ..o.rows[i].clone() })
+        rows.push(Row { depth: o.rows[i].depth - level, raw: .None, fold_line: .None, ..o.rows[i].clone() })
     }
     write_note(rows, Format {})
 }

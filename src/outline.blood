@@ -36,6 +36,8 @@ pub struct Row {
     folded: bool = false
     /// The line of the file it came from, which is written back as it was unless the row changes.
     raw: Option<str> = .None
+    /// The same for the line below it that says it's folded, if the file has one.
+    fold_line: Option<str> = .None
 }
 
 pub fn Row.plain(r: Row) -> bool { r.mark is .Plain }

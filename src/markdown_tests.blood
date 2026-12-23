@@ -89,3 +89,22 @@ test "numbers stop before they're too long to be read back" {
     o.split()
     assert Outline.from_markdown(o.markdown()).rows[1].mark is .Number { .. }
 }
+
+test "Logseq's fold line stays as it was written, wherever it is" {
+    for text in [
+        "- a\n  collapsed:: true\n- b\n", "- a\n\tcollapsed:: true\n\t- b\n", "- a\ncollapsed:: true\n  - b\n", "- a\r\n  collapsed:: true\r\n  - b\r\n"
+        "- a\n  collapsed:: true\n  collapsed:: true\n  - b\n", "- a\n  collapsed:: true  \n  - b\n", "- a\n  collapsed:: true"
+    ] { assert resaved(text) == text }
+}
+
+test "text that looks like a fold line is still text" {
+    for text in ["collapsed:: true ", "  collapsed:: true"] {
+        let o = Outline.from_rows([Row { id: 0, text: "a" }, Row { id: 1, mark: .Plain, text: text.clone() }])
+        let back = Outline.from_markdown(o.markdown())
+        assert back.rows.len() == 2 && back.rows[1].text == text && !back.rows[0].folded
+    }
+    let o = Outline.from_markdown("- a\nwords\ncollapsed:: true\n")
+    o.go(1, 0)
+    o.delete()
+    assert Outline.from_markdown(o.markdown()).rows.len() == 2
+}
