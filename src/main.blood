@@ -63,12 +63,13 @@ fn remember(file: str, a: App) needs { std.sys.Fs } {
     let _ = try { std.sys.Fs.make_dir_all(folder)?; std.sys.Fs.write_atomic(file, text.view_of())?; true } catch { std.sys.IoError { .. } => false }
 }
 
-/// Finds out how wide the letters are that aren't in our typeface, such as 日 or 😀.
+/// Finds out how wide the letters are that aren't in our typeface, such as 日 or 😀. It measures them
+/// at the size they're shown, because small emoji are wider for their size than big ones.
 fn measure(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.WindowHost } {
     let new = a.strangers()
     if new.len() == 0 { return }
     let widths: Vec<f32> = []
-    let _ = r.with_window(ui.app.MAIN) { mut w => for letter in new { widths.push(w.measure_text(letter, 100.0, REGULAR, "") / 100.0) } }
+    let _ = r.with_window(ui.app.MAIN) { mut w => for letter in new { widths.push(w.measure_text(letter, TEXT, REGULAR, "") / TEXT) } }
     if widths.len() != new.len() { return }
     for i in 0..new.len() { a.widths.odd.insert(new[i].clone(), if widths[i] > 0.0 { widths[i] } else { LETTER }) }
     a.lay_out()
