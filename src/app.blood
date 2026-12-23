@@ -566,6 +566,7 @@ fn App.go_to_heading(mut a: App, link: str) {
 
 fn App.press(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { World } {
     if key is .Escape && a.hold is .Carry { a.hold = .Nothing; a.landing = .None; return }
+    if key is .Escape && a.sidebar.drag is .Some(_) { let none = ui.Cmds.new<SidebarMsg>(); let _ = a.sidebar.on(.GiveUp, mut none); return }
     if a.suggest is .Some(_) && SuggestMsg.from_key(key, mods) is .Some(msg) { a.pick(msg); return }
     a.suggest = .None
     let aim = a.aim

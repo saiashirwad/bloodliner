@@ -445,6 +445,25 @@ test "going back and forward keeps your place, and skips notes that are gone" {
     }
 }
 
+test "dragging a note into a folder in the sidebar" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- see [[Ideas]]\n")?
+        put("Ideas", "- a\n")?
+        put("Work/Ideas", "- b\n")?
+        let b = Bench.open("Plan")?
+        b.drag(b.at_side("Plan", false), b.at_side("Work", true))
+        assert b.stage.app.name == "Work/Plan" && says("Plan") == "(nothing)" && says("Work/Plan") == "- see [[/Ideas]]\n"
+        // Escape on the way changes nothing, not even what's selected.
+        let from = b.at_side("Ideas", false)
+        b.send(.Down { x: from.0, y: from.1 })
+        b.send(.Move { x: from.0, y: from.1 - 30.0 })
+        b.key(.Escape)
+        assert !b.stage.app.outline.selecting()
+        b.send(.Up { x: from.0, y: b.at_side("Work", true).1 })
+        assert says("Ideas") == "- a\n"
+    }
+}
+
 test "pasting an address over selected words, and words with spaces around them" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- see this\n")?
