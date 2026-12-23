@@ -636,6 +636,9 @@ fn bind_keys(mut v: ui.View<PaletteMsg>) {
     v.key(.Tab, ui.Mods {}, .Step { down: true })
     v.key(.Enter, ui.Mods {}, .Enter)
     v.key(.Escape, ui.Mods {}, .Close)
+    // The keys that open it close it too.
+    v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Close)
+    v.key(.Char { ch: 'p' }, ui.Mods { cmd: true }, .Close)
 }
 
 fn draw_box(p: Palette, mut v: ui.View<PaletteMsg>) {
@@ -654,6 +657,8 @@ fn draw_box(p: Palette, mut v: ui.View<PaletteMsg>) {
     })
     v.spacer("above", .Fill, .Fixed((BOX_HEIGHT - FIELD_HEIGHT) / 2.0))
     v.text_field("box", label, p.field, ui.FieldSpec { h: .Fixed(FIELD_HEIGHT), style }) { move change => PaletteMsg.Type { change } }
+    // Something else took the keyboard, such as a press that slid off. After any message it comes back.
+    v.on_input { move e => if e.kind is .Blur { .Send(.Point { at: p.at }) } else { .Pass } }
     v.spacer("below", .Fill, .Fixed((BOX_HEIGHT - FIELD_HEIGHT) / 2.0))
 }
 

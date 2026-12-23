@@ -203,8 +203,8 @@ fn Bench.wrong(b: Bench, typed: bool) -> str {
     if !o.selecting() && a.field.selection.caret != o.caret { return "the carets agree: ${a.field.selection.caret} / ${o.caret}" }
     // The sidebar's menu has the keyboard while it's open.
     if a.palette is .None && a.sidebar.menu is .None && b.scene.focused() != field_id() { return "the keyboard is in the page" }
-    // The palette isn't checked: a press on the right end of a row that slides off it takes the
-    // keyboard away, and only `palette.blood` can give it back.
+    // Pressing one of its rows can hold it until the button comes up.
+    if a.palette is .Some(_) && !b.held && b.scene.focused() != palette_box(box_scope()) { return "the keyboard is in the palette" }
     let again = a.clone()
     again.lay_out()
     if again.page.rows.len() != a.page.rows.len() || again.page.height != a.page.height || again.page.count != a.page.count { return "the page is up to date" }
@@ -1294,4 +1294,15 @@ test "a link to a note opens it, even next to a folder with its name" {
 test "what went wrong is said in words" {
     assert why(.Other { code: 28 }) == "the disk is full"
     for kind in [std.sys.IoKind.NotFound, .Denied, .Exists, .IsDir, .Other { code: 30 }, .Other { code: 5 }] { let words = why(kind); assert words.len() > 3 && !words.contains("code") && !words.contains("_") }
+}
+
+test "the keys that open the palette close it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.cmd('k')
+        assert b.stage.app.palette is .Some(_)
+        b.cmd('k')
+        assert b.stage.app.palette is .None && b.scene.focused() == field_id()
+    }
 }
