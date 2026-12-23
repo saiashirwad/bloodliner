@@ -759,10 +759,20 @@ test "two apps changing the same note" {
         b.wait(2500)
         b.say("-")
         assert b.rows() == "- ab-c\n- d\n- e\n"
+        // Zoomed in, it stays that way, even if the row with the caret changed.
+        b.run(.ZoomIn)
+        b.key(.Enter)
+        b.say("x")
+        b.wait(400)
+        put("Plan", "- ab-c\n  - y\n- d\n- e\n")?
+        b.wait(2500)
+        assert b.here() == "y" && b.stage.app.outline.page() == .Some(0) && b.wrong(true) == ""
+        b.run(.ZoomOut)
+        b.say("!")
         // Both did.
         put("Plan", "- theirs\n")?
         b.wait(400)
-        assert b.rows() == "- theirs\n" && says("Plan") == "- theirs\n" && says("Plan (my copy)") == "- ab-c\n- d\n- e\n"
+        assert b.rows() == "- theirs\n" && says("Plan") == "- theirs\n" && says("Plan (my copy)") == "- ab-c!\n  - y\n- d\n- e\n"
         assert b.stage.app.problem.len() > 0
     }
 }
@@ -984,3 +994,4 @@ test "renaming another note leaves a new one that has no file yet alone" {
         assert b.here() == "a"
     }
 }
+

@@ -284,7 +284,12 @@ fn App.take(mut a: App, text: str) needs { World } {
     a.outline.replace(if note.rows.len() > 0 { move note.rows } else { [Row { id: 0 }] })
     a.saved = a.outline.rev
     if page is .Some((p, title)) && a.outline.same_row(title, p) is .Some(i) && !a.outline.rows[i].plain() { a.outline.zoom = .Some(a.outline.rows[i].id) }
-    if a.outline.same_row(says, at) is .Some(i) { a.outline.show(i); a.outline.go(i, caret) }
+    // The row may be gone or say something else now. Then it's the one in its place, on this page.
+    let (first, end) = if a.outline.page() is .Some(p) { (p, a.outline.end_of(p)) } else { (0u64, a.outline.rows.len()) }
+    let i = a.outline.same_row(says, at) ?? std.num.clamp(at, first, end - 1)
+    a.outline.show(i)
+    // The caret is only in the same place if what's in front of it is still the same.
+    if a.outline.rows[i].text.starts_with(says[0..caret]) { a.outline.go(i, caret) }
     let name = a.name.clone()
     a.library.note_seen(name, text)
     a.let_go()
