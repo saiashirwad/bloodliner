@@ -58,6 +58,10 @@ test "files from other apps come back the same, and a change stays on its line" 
 
 test "any file comes back the same, and a change stays on its line" (seed: u64) {
     let random = std.tape.fresh(seed)
+    for _ in 0..20u64 { change_some_file(mut random) }
+}
+
+fn change_some_file(mut random: std.Tape) needs { std.test.Asserts } {
     let text = some_file(mut random)
     let trouble = trouble_with(text)
     if trouble != "" { let _ = dbg("$trouble\n${std.json.encode(text)}") }

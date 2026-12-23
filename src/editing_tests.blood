@@ -205,6 +205,10 @@ fn drawn(o: Outline) -> str {
 
 test "nothing you do breaks the outline, and what you see is what's saved" (seed: u64) {
     let random = std.tape.fresh(seed)
+    for _ in 0..40u64 { use_at_random(mut random) }
+}
+
+fn use_at_random(mut random: std.Tape) needs { std.test.Asserts } {
     let note = read_note(if random.pick(3) == 0 { "" } else { some_file(mut random) })
     let format = note.format.clone()
     let o = Outline.from_rows(move note.rows)

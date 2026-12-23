@@ -62,6 +62,10 @@ fn without_links(text: str) -> str {
 
 test "moving notes never breaks a link or changes where it leads" (seed: u64) {
     let random = std.tape.fresh(seed)
+    for _ in 0..40u64 { move_some_notes(mut random) }
+}
+
+fn move_some_notes(mut random: std.Tape) needs { std.test.Asserts } {
     let before = some_library(mut random)
     let moves: Vec<(u64, str)> = []
     let taken: Vec<str> = [std.text.lower(e.name) for e in before.notes]
@@ -86,6 +90,10 @@ test "moving notes never breaks a link or changes where it leads" (seed: u64) {
 
 test "a link to any note leads to that note" (seed: u64) {
     let random = std.tape.fresh(seed)
+    for _ in 0..20u64 { link_some_notes(mut random) }
+}
+
+fn link_some_notes(mut random: std.Tape) needs { std.test.Asserts } {
     let l = some_library(mut random)
     for from in 0..l.notes.len() {
         for to in 0..l.notes.len() {
@@ -225,6 +233,10 @@ test "search finds letters with accents, capitals or not" {
 
 test "mentions are the lines whose links lead there" (seed: u64) {
     let random = std.tape.fresh(seed)
+    for _ in 0..20u64 { mention_some_notes(mut random) }
+}
+
+fn mention_some_notes(mut random: std.Tape) needs { std.test.Asserts } {
     let l = some_library(mut random)
     for me in 0..l.notes.len() {
         let want: Vec<str> = []
