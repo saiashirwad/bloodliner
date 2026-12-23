@@ -1,0 +1,64 @@
+namespace bloodliner
+
+const LINES: [str; 18] = [
+    "- a bullet", "- [ ] to do", "- [x] done", "- \\[x] not a task", "- [ ] [x] odd", "* a star", "-", "", "# A heading", "A paragraph."
+    "1. one", "---", "    code()", "\ttabbed", "> quote", "- naïve 日本語", "- - dash", "| a | b |"
+]
+
+fn letters(text: str) -> str {
+    let out: str = ""
+    for i in 0..text.len() { let b = text.byte(i); if b > ' ' && b != '-' && b != '*' { out.push("${b.to_u64()}.") } }
+    out
+}
+
+test "an ordinary Markdown file comes back exactly as it was" {
+    for text in [
+        "# Trip\n\nSome words.\n\n- one\n  - two\n\n  - three\n- [x] four\n\n```\n  code\n```\n"
+        "- a\n\t- b\n\t  collapsed:: true\n\t\t- c\n", "* a\n    * b\n        * c", "a\r\n- b\r\n", "---\ntitle: x\n---\n\n1. one\n2. two\n", ""
+    ] {
+        let note = read_note(text)
+        assert write_note(note.rows, note.format) == text || text == ""
+    }
+}
+
+test "a line you didn't change is saved exactly as it was" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let text: str = ""
+    for _ in 0..random.pick(12) {
+        for _ in 0..random.pick(5) { text.push(if random.pick(6) == 0 { "\t" } else { " " }) }
+        text.push(LINES[random.pick(18)])
+        text.push(if random.pick(8) == 0 { "\r\n" } else { "\n" })
+    }
+    if random.pick(3) == 0 { text = text[0..text.floor_char_boundary(random.pick(text.len() + 1))].clone() }
+    let note = read_note(text)
+    assert write_note(note.rows, note.format) == text
+    // Changing one row changes one line, and what was in it.
+    if note.rows.len() == 0 { return }
+    let i = random.pick(note.rows.len())
+    if note.rows[i].text.len() == 0 { return }
+    note.rows[i].text = "new words"
+    let saved = write_note(note.rows, note.format)
+    let (old, new) = (split_lines(text), split_lines(saved))
+    assert old.len() == new.len()
+    let changed: u64 = 0
+    for k in 0..old.len() { if old[k] != new[k] { changed += 1; assert new[k].contains("new words") } }
+    assert changed == 1
+}
+
+test "opening and saving any file keeps every word, and settles after one go" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let text: str = ""
+    for _ in 0..random.pick(12) {
+        for _ in 0..random.pick(4) { text.push(if random.pick(5) == 0 { "\t" } else { "  " }) }
+        text.push(LINES[random.pick(18)])
+        text.push("\n")
+    }
+    let once = read_note(text)
+    let saved = write_note(once.rows, once.format)
+    assert letters(saved) == letters(text)
+    let o = Outline.from_rows(once.rows.clone())
+    assert o.rows[0].depth == 0
+    for i in 1..o.rows.len() { assert o.rows[i].depth <= o.rows[i - 1].depth + 1 }
+    let twice = read_note(saved)
+    assert write_note(twice.rows, twice.format) == saved
+}

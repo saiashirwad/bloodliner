@@ -1,0 +1,289 @@
+/// The rules of the outline, and a proof that the code follows them.
+///
+/// `laws` says in plain words what each command may and may not do. The test at the bottom starts
+/// from a single row and tries every command in every state it can reach, with outlines of up to
+/// `ROWS` rows: every shape, fold, selection, zoom and caret position. It runs the real `Outline`,
+/// not a model of it, so nothing is sampled and nothing is assumed.
+namespace bloodliner.spec
+
+const ROWS: u64 = 4
+
+/// Everything about a row that can change what a command does to it. Numbers aren't here, because
+/// they're bullets as far as nesting goes.
+@derive(Copy, Eq, Hash, Show)
+struct Shape { depth: u64, folded: bool, empty: bool, plain: bool }
+
+/// An outline with what can't matter left out: which row is which, and what the text says.
+@derive(Eq, Hash, Show)
+struct State {
+    rows: Vec<Shape>
+    at: u64
+    from: Option<u64>
+    zoom: Option<u64>
+    at_start: bool
+    /// The law the last command broke, if any.
+    broken: str
+}
+
+@derive(Copy, Eq, Show)
+enum Command {
+    Up, Down, Back, Forward
+    Esc, SelectAll, Next(bool), Reach(bool)
+    Enter, Backspace, Delete, Tab, ShiftTab, Move(bool), Drop { to: u64, depth: u64 }
+    Fold(bool), ZoomIn, ZoomOut, CopyPaste, Task, Plain, ForwardDelete
+}
+
+fn commands() -> Vec<Command> {
+    let out: Vec<Command> = [
+        .Up, .Down, .Back, .Forward, .Esc, .SelectAll, .Next(true), .Next(false), .Reach(true), .Reach(false)
+        .Enter, .Backspace, .Delete, .Tab, .ShiftTab, .Move(true), .Move(false)
+        .Fold(true), .Fold(false), .ZoomIn, .ZoomOut, .CopyPaste, .Task, .Plain, .ForwardDelete
+    ]
+    for to in 0..(ROWS + 1) { for depth in 0..ROWS { out.push(.Drop { to, depth }) } }
+    out
+}
+
+/// What each command does in the app. Some keys mean something else while rows are selected.
+fn run(mut o: bloodliner.Outline, c: Command) {
+    let selecting = o.selecting()
+    match c {
+        .Up => if selecting { o.select_next(false) } else { o.up() }
+        .Down => if selecting { o.select_next(true) } else { o.down() }
+        .Back => if !selecting { o.back() }
+        .Forward => if !selecting { o.forward() }
+        .Esc => o.toggle_select()
+        .SelectAll => o.select_all()
+        .Next(down) => if selecting { o.select_next(down) }
+        .Reach(down) => o.reach(down)
+        .Enter => if selecting { o.toggle_select() } else { o.split() }
+        .Backspace => if selecting { o.delete() } else { o.join() }
+        .Delete => o.delete()
+        .Tab => o.indent()
+        .ShiftTab => o.outdent()
+        .Move(down) => o.shove(down)
+        .Drop { to, depth } => if to <= o.rows.len() { o.drop(to, depth) }
+        .Fold(folded) => o.fold(folded)
+        .ZoomIn => o.zoom_in()
+        .ZoomOut => o.zoom_out()
+        .CopyPaste => { let text = o.copied(); let note = bloodliner.read_note(text); o.paste(move note.rows) }
+        .Task => o.cycle_task()
+        .Plain => o.set_mark(.Plain)
+        .ForwardDelete => if selecting { o.delete() } else { o.join_next() }
+    }
+}
+
+/// What a row is, apart from where it sits.
+fn same_row(a: bloodliner.Row, b: bloodliner.Row) -> bool { a.id == b.id && a.text == b.text && a.mark == b.mark }
+
+fn same_rows(a: Vec<bloodliner.Row>, b: Vec<bloodliner.Row>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !same_row(a[i], b[i]) || a[i].depth != b[i].depth { return false } }
+    true
+}
+
+fn same_place(a: bloodliner.Outline, b: bloodliner.Outline) -> bool {
+    a.at == b.at && a.from == b.from && a.zoom == b.zoom && a.caret == b.caret
+}
+
+fn on_screen(o: bloodliner.Outline, i: u64) -> bool { o.visible().contains(i) }
+
+/// The first law that running `c` on `a` to get `b` breaks, or nothing.
+fn laws(a: bloodliner.Outline, c: Command, b: bloodliner.Outline) -> str {
+    let (first, end) = a.chosen()
+    let edited = b.past.len() > a.past.len()
+
+    // An outline is always a proper tree: it starts at the edge, no level is ever skipped, and
+    // nothing is inside plain text.
+    if b.rows.len() == 0 || b.rows[0].depth != 0 { return "a proper tree" }
+    for i in 1..b.rows.len() { if b.rows[i].depth > b.rows[i - 1].holds() { return "a proper tree" } }
+
+    // What you're editing, and everything you've selected from or to, is on screen.
+    if !on_screen(b, b.at) || (b.from is .Some(f) && !on_screen(b, f)) { return "you can see what you're doing" }
+    if b.zoom is .Some(_) && b.page() is .None { return "you can see what you're doing" }
+
+    // The page's own heading is never part of a selection.
+    if b.page() is .Some(p) && b.selecting() && b.chosen().0 <= p { return "the heading stays out of selections" }
+
+    // Rows only leave the screen when you fold, zoom or remove them.
+    if !(c is .Fold | .ZoomIn | .ZoomOut) {
+        for i in a.visible() { if b.find(a.rows[i].id) is .Some(k) && !on_screen(b, k) { return "only folding and zooming hide rows" } }
+    }
+
+    // Looking around changes nothing.
+    if c is .Up | .Down | .Back | .Forward | .Esc | .SelectAll | .Next | .Reach | .ZoomIn | .ZoomOut | .Fold {
+        if !same_rows(a.rows, b.rows) || edited { return "looking around changes nothing" }
+    }
+
+    // Deleting removes exactly the chosen rows and what's inside them.
+    if c is .Delete && edited {
+        let rest: Vec<bloodliner.Row> = []
+        for i in 0..a.rows.len() { if i < first || i >= end { rest.push(a.rows[i].clone()) } }
+        let emptied = rest.len() == 0 && b.rows.len() == 1 && b.rows[0].text == ""
+        if !emptied && !same_rows(rest, b.rows) { return "delete removes only what's chosen" }
+    }
+
+    // Tab and Shift-Tab move the chosen rows one level, and nothing else.
+    if c is .Tab | .ShiftTab && edited {
+        for i in 0..a.rows.len() {
+            let was = a.rows[i].depth
+            let want = if i < first || i >= end { was } else if c is .Tab { was + 1 } else { was - 1 }
+            if !same_row(a.rows[i], b.rows[i]) || b.rows[i].depth != want { return "Tab moves the chosen rows one level" }
+        }
+    }
+
+    // Moving and dropping keep the chosen rows together, and leave every other row alone.
+    if c is .Move | .Drop && edited {
+        let (now, _) = b.chosen()
+        let k: u64 = 0
+        for i in 0..b.rows.len() {
+            if i >= now && i < now + (end - first) { if !same_row(b.rows[i], a.rows[first + i - now]) { return "moved rows stay together" }; continue }
+            if k == first { k = end }
+            if !same_row(b.rows[i], a.rows[k]) || b.rows[i].depth != a.rows[k].depth { return "moving leaves other rows alone" }
+            k += 1
+        }
+    }
+
+    // Moving down and then up puts everything back, and the other way around.
+    if c is .Move(down) && edited && level(a, first, end) {
+        let back = b.clone()
+        back.shove(!down)
+        if !same_rows(back.rows, a.rows) { return "moving back undoes moving" }
+    }
+
+    // Shift-Down and then Shift-Up gives the same selection again, and the other way around.
+    if c is .Reach(down) && a.selecting() && b.chosen() != a.chosen() && grows(a, down) {
+        let back = b.clone()
+        back.reach(!down)
+        if back.chosen() != a.chosen() { return "reaching back undoes reaching" }
+    }
+
+    // Every Shift-Up or Shift-Down shows, until there is nothing further to select.
+    if c is .Reach(down) && a.selecting() && b.chosen() == a.chosen() {
+        let (top, bottom) = a.bounds()
+        if (down && end < bottom) || (!down && first > top) { return "every reach shows" }
+    }
+
+    // Enter at the start of a row makes room above it, and Backspace takes that away again.
+    if c is .Enter && edited && !a.selecting() && a.caret == 0 && a.rows[a.at].text.len() > 0 && a.page() != .Some(a.at) {
+        let back = b.clone()
+        back.join()
+        if !same_rows(back.rows, a.rows) || back.at != a.at { return "Backspace undoes Enter at the start" }
+    }
+
+    // Pasting what you copied adds those rows, in the same shape, and leaves them selected.
+    if c is .CopyPaste && b.copied() != a.copied() { return "a pasted copy is a perfect copy" }
+
+    // Undo always takes you back to exactly where you were. Redo returns.
+    if edited {
+        let back = b.clone()
+        back.undo()
+        if back.rows != a.rows || !same_place(back, a) { return "undo goes back exactly" }
+        back.redo()
+        if back.rows != b.rows || !same_place(back, b) { return "redo comes back exactly" }
+        // Also after zooming into something the command only just made.
+        back.zoom_in()
+        back.undo()
+        if back.rows != a.rows || !same_place(back, a) { return "undo goes back exactly, zoom and all" }
+    }
+
+    // Whatever you see is what's saved.
+    let read = bloodliner.Outline.from_markdown(b.markdown())
+    if read.rows.len() != b.rows.len() { return "saving loses nothing" }
+    for i in 0..b.rows.len() {
+        let folded = b.rows[i].folded && b.has_children(i)
+        if read.rows[i].depth != b.rows[i].depth { return "saving loses nothing" }
+        if read.rows[i].text != b.rows[i].text || read.rows[i].mark != b.rows[i].mark || read.rows[i].folded != folded { return "saving loses nothing" }
+    }
+    ""
+}
+
+/// Whether the outermost chosen rows are all on one level.
+fn level(o: bloodliner.Outline, first: u64, end: u64) -> bool {
+    for i in first..end { if o.rows[i].depth < o.rows[first].depth { return false } }
+    true
+}
+
+/// Whether Shift-Up or Shift-Down adds to the selection here, instead of giving some back.
+fn grows(o: bloodliner.Outline, down: bool) -> bool {
+    let start = o.from ?? o.at
+    if down { o.at >= start } else { o.at <= start }
+}
+
+/// The shortest way to break a law, one command at a time.
+fn story(p: verify.Proof<Command>) -> str {
+    let .Violated { detail, witness, .. } = p else { return "not proved: ran out of room" }
+    let out = "broke a law: ${detail}"
+    if witness is .Trace { steps, .. } {
+        let o = bloodliner.Outline {}
+        for c in steps {
+            run(mut o, c)
+            let marks: str = ""
+            for i in 0..o.rows.len() {
+                marks.push(if i == o.at { "\n    > " } else { "\n      " })
+                for _ in 0..o.rows[i].depth { marks.push("  ") }
+                marks.push(if o.rows[i].folded { "+ " } else { "- " })
+                marks.push("${o.rows[i].id}")
+            }
+            out.push("\n  $c$marks")
+        }
+    }
+    out
+}
+
+@derive(Copy)
+struct Rules {}
+
+impl verify.Model<State, Command> for Rules {
+    fn init(_m: Self, mut out: Vec<State>) { out.push(shrink(bloodliner.Outline {}, "")) }
+
+    fn actions(_m: Self, _s: State, mut out: Vec<Command>) { for c in commands() { out.push(c) } }
+
+    fn step(_m: Self, s: State, c: Command) -> Option<State> {
+        if s.broken != "" { return .None }
+        let before = grow(s)
+        let after = before.clone()
+        run(mut after, c)
+        if after.rows.len() > ROWS { return .None }
+        .Some(shrink(after, laws(before, c, after)))
+    }
+
+    fn check(_m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.broken != "" { broken.push(verify.FailureId.invariant("law", .Custom(s.broken.clone()))) }
+    }
+}
+
+impl verify.Named<Command> for Rules { fn action_name(_m: Self, c: Command) -> str { "$c" } }
+
+fn grow(s: State) -> bloodliner.Outline {
+    let rows: Vec<bloodliner.Row> = []
+    for i in 0..s.rows.len() {
+        let r = s.rows[i]
+        let mark: bloodliner.Mark = if r.plain { .Plain } else { .Bullet }
+        rows.push(bloodliner.Row { id: i, depth: r.depth, folded: r.folded, mark, text: if r.empty { "" } else { "row" } })
+    }
+    let n = rows.len()
+    let caret: u64 = if s.at_start { 0 } else { rows[s.at].text.len() }
+    bloodliner.Outline { rows: move rows, at: s.at, from: s.from, zoom: s.zoom, caret, next_id: n }
+}
+
+fn shrink(o: bloodliner.Outline, broken: str) -> State {
+    let rows: Vec<Shape> = []
+    for i in 0..o.rows.len() {
+        let r = o.rows[i]
+        rows.push(Shape { depth: r.depth, folded: r.folded && o.has_children(i), empty: r.text.len() == 0, plain: r.plain() })
+    }
+    State { rows: move rows, at: o.at, from: o.from, zoom: o.page(), at_start: o.caret == 0, broken: broken.clone() }
+}
+
+test "every law holds for every command in every small outline" {
+    let spec = verify.spec<Rules, State, Command>(Rules {})
+    let found = spec.try_explore(.{ name: "outline" })
+    if found.verdict is .Proved { stats: .Graph { states, edges, .. } } {
+        // If this drops, some outlines have become unreachable and are no longer being checked.
+        assert states > 1000
+        let _ = dbg("proved: ${states} states, ${edges} steps")
+    } else {
+        let _ = dbg(story(found.verdict))
+        assert false
+    }
+}

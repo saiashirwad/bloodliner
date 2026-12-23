@@ -1,0 +1,637 @@
+/// The outline: its rows, what's selected, and every edit you can make, with undo.
+/// Nothing in this file knows about windows or files on disk. `spec_tests.blood` says what has to
+/// be true of it, and checks that against every small outline there is.
+namespace bloodliner
+
+@derive(Copy, Eq, Show)
+pub enum Task { None, Todo, Done }
+
+/// What's in front of a row's text.
+@derive(Copy, Eq, Show)
+pub enum Mark {
+    Bullet
+    /// In a list that starts at `from` and counts up by `step`. That's 0 in files where every number
+    /// is the same, which some people do on purpose.
+    Number { from: u64, step: u64 }
+    /// Nothing: a heading, a paragraph or a blank line. Other rows can't go inside it.
+    Plain
+}
+
+/// One line of the outline. Its children are the deeper rows right below it.
+@derive(Eq, Show)
+pub struct Row {
+    id: u64
+    depth: u64 = 0
+    text: str = ""
+    mark: Mark = .Bullet
+    task: Task = .None
+    folded: bool = false
+    /// The line of the file it came from, which is written back as it was unless the row changes.
+    raw: Option<str> = .None
+}
+
+pub fn Row.plain(r: Row) -> bool { r.mark is .Plain }
+
+/// How deep the next row can be: inside this one, or next to it if nothing can go inside.
+pub fn Row.holds(r: Row) -> u64 { if r.plain() { r.depth } else { r.depth + 1 } }
+
+struct Snapshot { rows: Vec<Row>, at: u64, caret: u64, from: Option<u64>, zoom: Option<u64> }
+
+/// Rows in reading order. Three things always hold: there is at least one row, the first row has
+/// depth 0, and every row fits after the one above it, so it's at most one level deeper.
+pub struct Outline {
+    rows: Vec<Row> = [Row { id: 0 }]
+    /// The current row, and the caret's byte offset in its text.
+    at: u64 = 0
+    caret: u64 = 0
+    /// While whole rows are selected: the row the selection started on. It runs from there to `at`.
+    from: Option<u64> = .None
+    /// The row you've zoomed into, by id. Only it and what's inside it are on screen.
+    zoom: Option<u64> = .None
+    next_id: u64 = 1
+    /// Goes up with every change worth saving.
+    rev: u64 = 0
+    typing: bool = false
+    past: Vec<Snapshot> = []
+    future: Vec<Snapshot> = []
+}
+
+const MAX_UNDO: u64 = 200
+
+pub fn Outline.from_rows(move rows: Vec<Row>) -> Outline {
+    if rows.len() == 0 { return Outline {} }
+    let next_id = rows.len()
+    Outline { rows: move rows, next_id }
+}
+
+// Reading
+
+pub fn Outline.has_children(o: Outline, i: u64) -> bool {
+    i + 1 < o.rows.len() && o.rows[i + 1].depth > o.rows[i].depth
+}
+
+/// One past the last row that belongs to row `i`.
+pub fn Outline.end_of(o: Outline, i: u64) -> u64 {
+    let end = i + 1
+    while end < o.rows.len() && o.rows[end].depth > o.rows[i].depth { end += 1 }
+    end
+}
+
+pub fn Outline.parent_of(o: Outline, i: u64) -> Option<u64> {
+    let k = i
+    while k > 0 { k -= 1; if o.rows[k].depth < o.rows[i].depth { return .Some(k) } }
+    .None
+}
+
+pub fn Outline.find(o: Outline, id: u64) -> Option<u64> {
+    for i in 0..o.rows.len() { if o.rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The row zoomed into. It heads the page, so it can't be moved or removed from there.
+pub fn Outline.page(o: Outline) -> Option<u64> { if o.zoom is .Some(id) { o.find(id) } else { .None } }
+
+/// How deep the outermost rows on the page are.
+pub fn Outline.floor(o: Outline) -> u64 { if o.page() is .Some(p) { o.rows[p].depth + 1 } else { 0 } }
+
+/// The rows on screen: everything on the page except what sits under a folded row.
+pub fn Outline.visible(o: Outline) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    let end = o.rows.len()
+    if o.page() is .Some(p) { out.push(p); i = p + 1; end = o.end_of(p) }
+    while i < end {
+        out.push(i)
+        i = if o.rows[i].folded { o.end_of(i) } else { i + 1 }
+    }
+    out
+}
+
+fn Outline.above(o: Outline, i: u64) -> Option<u64> {
+    let last: Option<u64> = .None
+    for k in o.visible() { if k >= i { return last }; last = .Some(k) }
+    last
+}
+
+fn Outline.below(o: Outline, i: u64) -> Option<u64> {
+    for k in o.visible() { if k > i { return .Some(k) } }
+    .None
+}
+
+/// What the next edit applies to, as `[first, end)`: the selected rows, or the current one.
+/// Whatever is inside those rows always comes along.
+pub fn Outline.chosen(o: Outline) -> (u64, u64) {
+    let start = o.from ?? o.at
+    let first = std.num.min(start, o.at)
+    let end = first
+    for i in first..(std.num.max(start, o.at) + 1) { end = std.num.max(end, o.end_of(i)) }
+    (first, end)
+}
+
+/// The shallowest depth in a block, which is the level its outermost rows are on.
+fn Outline.level_of(o: Outline, first: u64, end: u64) -> u64 {
+    let level = o.rows[first].depth
+    for i in first..end { level = std.num.min(level, o.rows[i].depth) }
+    level
+}
+
+/// The part of the outline that edits may touch: below the page's heading, down to its end.
+fn Outline.bounds(o: Outline) -> (u64, u64) {
+    if o.page() is .Some(p) { (p + 1, o.end_of(p)) } else { (0, o.rows.len()) }
+}
+
+// Moving the caret
+
+/// Edits row `i`. `caret` can be any offset: it snaps back to the start of a character.
+pub fn Outline.go(mut o: Outline, i: u64, caret: u64) {
+    o.at = i
+    o.from = .None
+    let text = o.rows[i].text
+    o.caret = text.floor_char_boundary(std.num.min(caret, text.len()))
+    o.typing = false
+}
+
+fn Outline.go_end(mut o: Outline, i: u64) { let end = o.rows[i].text.len(); o.go(i, end) }
+
+pub fn Outline.pick(mut o: Outline, id: u64) {
+    if o.find(id) is .Some(i) && (i != o.at || o.from is .Some(_)) { o.go_end(i) }
+}
+
+pub fn Outline.up(mut o: Outline) { let caret = o.caret; if o.above(o.at) is .Some(i) { o.go(i, caret) } }
+pub fn Outline.down(mut o: Outline) { let caret = o.caret; if o.below(o.at) is .Some(i) { o.go(i, caret) } }
+
+/// Left at the start of a row goes to the end of the row above.
+pub fn Outline.back(mut o: Outline) { if o.above(o.at) is .Some(i) { o.go_end(i) } }
+
+/// Right at the end of a row goes to the start of the row below.
+pub fn Outline.forward(mut o: Outline) { if o.below(o.at) is .Some(i) { o.go(i, 0) } }
+
+// Selecting rows
+
+pub fn Outline.selecting(o: Outline) -> bool { o.from is .Some(_) }
+
+/// Selects from row `a` to row `b`. `b` is the end that moves next.
+pub fn Outline.select(mut o: Outline, a: u64, b: u64) {
+    let (first, _) = o.bounds()
+    // The page's heading isn't part of any selection.
+    if a < first || b < first { return }
+    o.from = .Some(a)
+    o.at = b
+    o.caret = 0
+    o.typing = false
+}
+
+/// Esc: selects the current row, or goes back to its text.
+pub fn Outline.toggle_select(mut o: Outline) {
+    let here = o.at
+    if o.selecting() { o.go_end(here) } else { o.select(here, here) }
+}
+
+pub fn Outline.select_all(mut o: Outline) {
+    let shown = o.visible()
+    let first: u64 = if o.page() is .Some(_) { 1 } else { 0 }
+    if first < shown.len() { o.select(shown[first], shown[shown.len() - 1]) }
+}
+
+/// Up or Down with rows selected: selects just the row above or below.
+pub fn Outline.select_next(mut o: Outline, down: bool) {
+    let (first, end) = o.chosen()
+    let next = if down { o.below(end - 1) } else { o.above(first) }
+    if next is .Some(i) { o.select(i, i) }
+}
+
+/// Shift-Up or Shift-Down: selects the current row, then moves the end of the selection. Rows that
+/// already came along inside another are skipped, so every press changes what you see.
+pub fn Outline.reach(mut o: Outline, down: bool) {
+    let here = o.at
+    if !o.selecting() {
+        o.select(here, here)
+        if !o.selecting() && down && o.below(here) is .Some(i) { o.select(i, i) }
+        return
+    }
+    let before = o.chosen()
+    let next = if down { o.below(here) } else { o.above(here) }
+    while next is .Some(i) {
+        o.select(o.from ?? i, i)
+        if o.at != i || o.chosen() != before { return }
+        next = if down { o.below(i) } else { o.above(i) }
+    }
+}
+
+// Zoom
+
+pub fn Outline.zoom_in(mut o: Outline) {
+    let here = o.at
+    if o.rows[here].plain() { return }
+    o.zoom = .Some(o.rows[here].id)
+    o.go_end(here)
+}
+
+pub fn Outline.zoom_out(mut o: Outline) {
+    let .Some(p) = o.page() else { return }
+    o.zoom = if o.parent_of(p) is .Some(up) { .Some(o.rows[up].id) } else { .None }
+    o.reveal(p)
+    o.go_end(p)
+}
+
+/// Zooms to a row by id, or all the way out.
+pub fn Outline.zoom_to(mut o: Outline, id: Option<u64>) {
+    let here = o.page() ?? o.at
+    o.zoom = id
+    if id is .Some(want) && o.find(want) is .Some(i) { o.go_end(i) } else { o.reveal(here); o.go_end(here) }
+}
+
+// Undo
+
+fn Outline.snapshot(o: Outline) -> Snapshot {
+    Snapshot { rows: o.rows.clone(), at: o.at, caret: o.caret, from: o.from, zoom: o.zoom }
+}
+
+/// Call before every change.
+fn Outline.remember(mut o: Outline) {
+    o.past.push(o.snapshot())
+    if o.past.len() > MAX_UNDO { let _ = o.past.try_remove(0) }
+    o.future.clear()
+    o.typing = false
+    o.rev += 1
+}
+
+fn Outline.restore(mut o: Outline, move s: Snapshot) {
+    o.at = s.at
+    o.caret = s.caret
+    o.from = s.from
+    o.zoom = s.zoom
+    o.rows = s.rows.clone()
+    o.typing = false
+    o.rev += 1
+}
+
+pub fn Outline.undo(mut o: Outline) {
+    if (try o.past.pop()).ok() is .Some(s) { o.future.push(o.snapshot()); o.restore(move s) }
+}
+
+pub fn Outline.redo(mut o: Outline) {
+    if (try o.future.pop()).ok() is .Some(s) { o.past.push(o.snapshot()); o.restore(move s) }
+}
+
+// Editing one row
+
+/// The row's text after a keystroke. A run of typing is one undo step until `new_step`.
+pub fn Outline.type_text(mut o: Outline, move text: str, caret: u64, new_step: bool) {
+    if !o.typing || new_step { o.remember() }
+    o.rows[o.at].text = move text
+    o.caret = caret
+    o.typing = true
+    o.rev += 1
+}
+
+/// Enter. The text after the caret moves to a new row, which goes inside this one if this one has
+/// children showing. At the start of a row, the new row goes above. On an empty row it steps out
+/// instead: first it stops being a task, then it moves out a level, and in the end it's a bullet.
+pub fn Outline.split(mut o: Outline) {
+    let here = o.at
+    let depth = o.rows[here].depth
+    let mark = o.rows[here].mark
+    let tasks = !(o.rows[here].task is .None)
+    let empty = o.rows[here].text.len() == 0
+    let heading = o.page() == .Some(here)
+    let end = o.end_of(here)
+    if empty && tasks { o.remember(); o.rows[here].task = .None; return }
+    if empty && end == here + 1 && !heading && !(mark is .Plain) {
+        let last = end == o.rows.len() || o.rows[end].depth < depth
+        if last && depth > o.floor() {
+            // It becomes the same kind of row as the one it was in.
+            let outer = if o.parent_of(here) is .Some(p) { o.rows[p].mark } else { mark }
+            o.outdent()
+            if o.rows[here].depth < depth { o.rows[here].mark = outer }
+            return
+        }
+        if mark is .Number { .. } { o.remember(); o.rows[here].mark = .Bullet; return }
+    }
+    o.remember()
+    if o.caret == 0 && !empty && !heading {
+        o.insert(here, depth, "")
+        o.rows[here].mark = mark
+        o.go(here + 1, 0)
+        return
+    }
+    let head = o.rows[here].text[0..o.caret].clone()
+    let tail = o.rows[here].text[o.caret..].clone()
+    let inside = heading || (o.has_children(here) && !o.rows[here].folded)
+    let to = if inside { here + 1 } else { end }
+    let like: Mark = if !inside { mark } else if o.has_children(here) && !o.rows[to].plain() { o.rows[to].mark } else { .Bullet }
+    o.rows[here].text = move head
+    o.insert(to, if inside { depth + 1 } else { depth }, move tail)
+    o.rows[to].mark = like
+    if tasks { o.rows[to].task = .Todo }
+    o.go(to, 0)
+}
+
+/// Backspace at the start of a row. Its text joins the row above, and its children move up a level.
+/// If there's nothing in the row above, that one goes and this one stays just as it is.
+pub fn Outline.join(mut o: Outline) { let here = o.at; o.join_row(here) }
+
+/// Delete at the end of a row: the same, with the row below.
+pub fn Outline.join_next(mut o: Outline) { if o.below(o.at) is .Some(i) { o.join_row(i) } }
+
+fn Outline.join_row(mut o: Outline, gone: u64) {
+    let to = o.above(gone)
+    if o.page() == .Some(gone) { return }
+    // The first row has nothing above it, so it only goes when it's empty and not the last one left.
+    if to is .None && (o.rows[gone].text.len() > 0 || o.rows.len() == 1) { return }
+    let end = o.end_of(gone)
+    if to is .Some(i) && i + 1 == gone && o.rows[i].text.len() == 0 && o.rows[i].task is .None && o.page() != .Some(i) {
+        // If this row was inside that one, it takes its place, as long as the rows after it can follow.
+        let out = o.rows[gone].depth > o.rows[i].depth
+        if !out || end == o.rows.len() || o.rows[end].depth < o.rows[end - 1].holds() {
+            o.remember()
+            if out { o.shift(gone, end, false) }
+            let _ = o.rows.try_remove(i)
+            // If this row was folded, the rows it just took in would vanish.
+            if out && end <= o.rows.len() { o.reveal(end - 1) }
+            o.go(i, 0)
+            return
+        }
+    }
+    o.remember()
+    let text = o.rows[gone].text.clone()
+    o.shift(gone + 1, end, false)
+    let _ = o.rows.try_remove(gone)
+    match to {
+        .Some(i) => {
+            let seam = o.rows[i].text.len()
+            o.rows[i].text.push(text)
+            o.go(i, seam)
+        }
+        .None => o.go(0, 0)
+    }
+}
+
+// Editing whole rows. Each of these works on the selection, or on the current row without one.
+
+/// Removes the chosen rows and everything inside them.
+pub fn Outline.delete(mut o: Outline) {
+    let (first, end) = o.chosen()
+    let (top, _) = o.bounds()
+    if first < top { return }
+    o.remember()
+    let to = o.above(first) ?? 0
+    for _ in first..end { let _ = o.rows.try_remove(first) }
+    if o.rows.len() == 0 { o.insert(0, 0, "") }
+    o.go_end(to)
+}
+
+/// Tab. One level deeper, under the row above.
+pub fn Outline.indent(mut o: Outline) {
+    let (first, end) = o.chosen()
+    let (top, _) = o.bounds()
+    if first <= top || o.rows[first].depth >= o.rows[first - 1].holds() { return }
+    o.remember()
+    o.shift(first, end, true)
+    o.reveal(first)
+}
+
+/// Shift-Tab. Nothing changes place on screen, so rows below at the old level become children.
+pub fn Outline.outdent(mut o: Outline) {
+    let (first, end) = o.chosen()
+    let (top, bottom) = o.bounds()
+    if first < top || o.level_of(first, end) <= o.floor() { return }
+    // A line without a bullet can't take in the rows below, so it stays where they need it.
+    if end < bottom && o.rows[end].depth >= o.rows[end - 1].holds() { return }
+    o.remember()
+    o.shift(first, end, false)
+    // If the row was folded, the rows it just took in would vanish.
+    if end < bottom { o.reveal(end) }
+}
+
+/// Moves the chosen rows past the next row at their level. At the end of their parent, they go to
+/// the start of the next one. `down: false` is the exact reverse.
+pub fn Outline.shove(mut o: Outline, down: bool) {
+    let (first, end) = o.chosen()
+    let (top, bottom) = o.bounds()
+    let level = o.level_of(first, end)
+    if first < top { return }
+    if down {
+        if end >= bottom { return }
+        let next = o.rows[end].depth
+        if next == level { o.lift(first, end, o.end_of(end), level) }
+        else if o.rows[end].holds() == level { o.lift(first, end, end + 1, level) }
+    } else {
+        if first <= top { return }
+        // The row above at the same level or one out: the previous sibling, or the parent.
+        let i = first - 1
+        while i > top && o.rows[i].depth > level { i -= 1 }
+        if o.rows[i].depth == level { o.lift(first, end, i, level) }
+        else if o.rows[i].depth + 1 == level && i > top && o.rows[i - 1].holds() >= level { o.lift(first, end, i, level) }
+    }
+}
+
+/// Puts the chosen rows in front of row `to`, at `depth`, as dropping them there does. The depth
+/// is kept to what fits between the rows on either side.
+pub fn Outline.drop(mut o: Outline, to: u64, depth: u64) {
+    let (first, end) = o.chosen()
+    let (top, bottom) = o.bounds()
+    if first < top || to < top || to > bottom || (to > first && to < end) { return }
+    let (low, high) = o.room(to)
+    o.lift(first, end, to, std.num.clamp(depth, low, high))
+}
+
+/// The depths that fit in front of row `to`, once the chosen rows are out of the way. Any deeper and
+/// they'd be inside nothing, or inside something folded away. Any less and they'd take in the rows
+/// that follow.
+pub fn Outline.room(o: Outline, to: u64) -> (u64, u64) {
+    let (first, end) = o.chosen()
+    let (_, bottom) = o.bounds()
+    let floor = o.floor()
+    let before = if to == end { first } else { to }
+    let after = if to == first { end } else { to }
+    let low = if after < bottom { std.num.max(floor, o.rows[after].depth) } else { floor }
+    let high = if o.above(before) is .Some(i) { o.rows[i].holds() } else { floor }
+    (low, std.num.max(low, high))
+}
+
+/// Moves a block in front of row `to`, with its outermost rows at `level`.
+fn Outline.lift(mut o: Outline, first: u64, end: u64, to: u64, level: u64) {
+    if (to == first || to == end) && o.level_of(first, end) == level && o.rows[first].depth == level { return }
+    o.remember()
+    // Rows that started deeper than their neighbours come out to the same level.
+    let i = first
+    while i < end {
+        let next = std.num.min(end, o.end_of(i))
+        while o.rows[i].depth > level { o.shift(i, next, false) }
+        while o.rows[i].depth < level { o.shift(i, next, true) }
+        i = next
+    }
+    let size = end - first
+    let landed = if to > end { to - size } else if to < first { to } else { first }
+    let was = o.at - first
+    let start = (o.from ?? o.at) - first
+    if to > end { o.swap(first, end, to) } else if to < first { o.swap(to, first, end) }
+    o.at = landed + was
+    if o.selecting() { o.from = .Some(landed + start) }
+    o.reveal(landed)
+}
+
+/// Cmd-Enter: nothing, then to do, then done. Selected rows all follow the first.
+pub fn Outline.cycle_task(mut o: Outline) {
+    o.remember()
+    let start = o.from ?? o.at
+    let first = std.num.min(start, o.at)
+    let next: Task = match o.rows[first].task { .None => .Todo, .Todo => .Done, .Done => .None }
+    for i in o.visible() { if i >= first && i <= std.num.max(start, o.at) { o.rows[i].task = next; if o.rows[i].plain() { o.rows[i].mark = .Bullet } } }
+}
+
+/// Gives the chosen rows bullets, numbers or neither. If they have that already, they go back to
+/// bullets, and bullets become plain text.
+pub fn Outline.set_mark(mut o: Outline, mark: Mark) {
+    let start = o.from ?? o.at
+    let first = std.num.min(start, o.at)
+    let last = std.num.max(start, o.at)
+    let has = match o.rows[first].mark { .Bullet => mark is .Bullet, .Number { .. } => mark is .Number { .. }, .Plain => mark is .Plain }
+    let new: Mark = if !has { mark } else if mark is .Bullet { .Plain } else { .Bullet }
+    let shown = o.visible()
+    o.remember()
+    let k = shown.len()
+    while k > 0 {
+        k -= 1
+        let i = shown[k]
+        if i < first || i > last || (new is .Plain && o.page() == .Some(i)) { continue }
+        if new is .Plain {
+            // Nothing can be inside plain text, so what was in it comes out.
+            let end = o.end_of(i)
+            o.shift(i + 1, end, false)
+            o.rows[i].folded = false
+            o.rows[i].task = .None
+        }
+        o.rows[i].mark = new
+    }
+}
+
+/// Some things you type at the start of a row turn into what they stand for: "[] " is a to-do,
+/// "- " a bullet and "1. " a number. Undo gives you what you typed.
+pub fn Outline.autoformat(mut o: Outline) {
+    let here = o.at
+    let r = o.rows[here]
+    let dash = !(r.mark is .Bullet) && (r.text.starts_with("- ") || r.text.starts_with("* "))
+    let one = !(r.mark is .Number { .. }) && r.text.starts_with("1. ")
+    let box = !r.plain() && (r.text.starts_with("[] ") || r.text.starts_with("[ ] ") || r.text.starts_with("[x] "))
+    if !dash && !one && !box { return }
+    let cut: u64 = if dash { 2 } else if one || r.text.starts_with("[] ") { 3 } else { 4 }
+    if o.caret != cut { return }
+    o.remember()
+    if dash { o.rows[here].mark = .Bullet }
+    if one { o.rows[here].mark = .Number { from: 1, step: 1 } }
+    if box { o.rows[here].task = if o.rows[here].text.starts_with("[x]") { .Done } else { .Todo } }
+    o.rows[here].text = o.rows[here].text[cut..].clone()
+    o.caret = 0
+}
+
+/// Clicking a checkbox.
+pub fn Outline.check(mut o: Outline, i: u64) {
+    o.remember()
+    o.rows[i].task = if o.rows[i].task is .Done { .Todo } else { .Done }
+}
+
+/// Puts new rows below the current one, or in its place if it's empty, and selects them.
+pub fn Outline.paste(mut o: Outline, move new: Vec<Row>) {
+    if new.len() == 0 { return }
+    o.remember()
+    let here = o.at
+    let (first, end) = o.chosen()
+    let heading = o.page() is .Some(p) && p == here
+    let depth = o.level_of(first, end)
+    let to = end
+    if !o.selecting() && (heading || (o.has_children(here) && !o.rows[here].folded)) {
+        depth = o.rows[here].depth + 1
+        to = here + 1
+    } else if !o.selecting() && o.rows[here].text.len() == 0 && !o.has_children(here) {
+        let _ = o.rows.try_remove(here)
+        to = here
+    }
+    let count = new.len()
+    let k = to
+    for r in new {
+        o.insert(k, depth + r.depth, r.text.clone())
+        o.rows[k].task = r.task
+        o.rows[k].folded = r.folded
+        o.rows[k].mark = r.mark
+        k += 1
+    }
+    let last = to
+    for i in o.visible() { if i >= to && i < to + count { last = i } }
+    o.select(to, last)
+}
+
+/// Swaps in rows from a newer version of the file. Undo brings the old ones back.
+pub fn Outline.replace(mut o: Outline, move new: Vec<Row>) {
+    if new.len() == 0 { return }
+    o.remember()
+    let at = std.num.min(o.at, new.len() - 1)
+    for i in 0..new.len() { new[i].id = o.next_id; o.next_id += 1 }
+    o.rows = move new
+    o.zoom = .None
+    o.reveal(at)
+    o.go_end(at)
+}
+
+// Folding. It's saved with the file, but it isn't an edit, so undo leaves it alone.
+
+pub fn Outline.toggle_fold(mut o: Outline, i: u64) { let folded = !o.rows[i].folded; o.set_fold(i, folded) }
+
+/// Folds or unfolds the chosen rows.
+pub fn Outline.fold(mut o: Outline, folded: bool) {
+    let (first, end) = if o.selecting() { o.chosen() } else { (o.at, o.at + 1) }
+    let i = end
+    while i > first { i -= 1; o.set_fold(i, folded) }
+}
+
+/// Folds or unfolds everything on the page.
+pub fn Outline.fold_all(mut o: Outline, folded: bool) {
+    let (top, bottom) = o.bounds()
+    let i = bottom
+    while i > top { i -= 1; o.set_fold(i, folded) }
+}
+
+fn Outline.set_fold(mut o: Outline, i: u64, folded: bool) {
+    if !o.has_children(i) || o.rows[i].folded == folded { return }
+    o.rows[i].folded = folded
+    o.rev += 1
+    if !folded || (o.page() is .Some(p) && p == i) { return }
+    // Whatever was inside is off screen now, so the caret and the selection move out.
+    let end = o.end_of(i)
+    if o.from is .Some(f) && f > i && f < end { o.from = .Some(i) }
+    if o.at > i && o.at < end { if o.selecting() { o.at = i } else { o.go_end(i) } }
+}
+
+// Pieces the edits above are made of
+
+fn Outline.insert(mut o: Outline, i: u64, depth: u64, move text: str) {
+    o.rows.push(Row { id: o.next_id, depth, text: move text })
+    o.next_id += 1
+    let k = o.rows.len() - 1
+    while k > i { o.rows.swap(k - 1, k); k -= 1 }
+}
+
+fn Outline.shift(mut o: Outline, from: u64, to: u64, deeper: bool) {
+    for i in from..to { if deeper { o.rows[i].depth += 1 } else { o.rows[i].depth -= 1 } }
+}
+
+/// Opens every folded row that row `i` is inside.
+fn Outline.reveal(mut o: Outline, i: u64) {
+    let up = o.parent_of(i)
+    while up is .Some(k) { o.rows[k].folded = false; up = o.parent_of(k) }
+}
+
+/// Swaps two neighbouring blocks, `[a, b)` and `[b, c)`: flipping each, then both together, puts
+/// the second first with its rows in order. Rows only ever trade places, so none can get lost.
+fn Outline.swap(mut o: Outline, a: u64, b: u64, c: u64) {
+    o.flip(a, b)
+    o.flip(b, c)
+    o.flip(a, c)
+}
+
+fn Outline.flip(mut o: Outline, from: u64, to: u64) {
+    let i = from
+    let j = to
+    while i + 1 < j { j -= 1; o.rows.swap(i, j); i += 1 }
+}

@@ -1,0 +1,276 @@
+/// Reading and writing notes. A note is an ordinary Markdown file, and every line of it is a row:
+/// bullets and numbered items nest by how far in they start, and anything else is plain text.
+/// A line you didn't change is written back exactly as it was, so other apps can share the file.
+namespace bloodliner
+
+/// How a file is written, for the lines that are new.
+@derive(Eq, Show)
+pub struct Format { indent: str = "  ", bullet: str = "-", returns: bool = false, ends: bool = true }
+
+pub struct Note { rows: Vec<Row> = [], format: Format = Format {} }
+
+const FOLDED: str = "collapsed:: true"
+
+/// A bullet or number that the next line could be inside: how far in it starts, how wide it is, and
+/// the spaces or tabs in front of it.
+struct Open { column: u64, width: u64, space: str }
+
+/// What one line says, given what it could be inside. `space` is everything in front of it.
+struct Line { depth: u64, column: u64, width: u64, space: str, mark: Mark, task: Task, text: str }
+
+pub fn read_note(text: str) -> Note {
+    let f = Format { ends: text.len() == 0 || text.ends_with("\n"), returns: text.contains("\r\n") }
+    let rows: Vec<Row> = []
+    let open: Vec<Open> = []
+    let learned = (false, false)
+    for raw in split_lines(text) {
+        let id = rows.len()
+        let line = without_return(raw)
+        if line.trim().len() == 0 { rows.push(Row { id, depth: inside(open, columns(line)), mark: .Plain, raw: .Some(raw.clone()) }); continue }
+        // The way Logseq marks a folded row.
+        if id > 0 && !rows[id - 1].plain() && line.trim() == FOLDED { rows[id - 1].folded = true; continue }
+        let l = read_line(line, open)
+        if l.mark is .Bullet && !learned.0 { f.bullet = line[l.space.len()..l.space.len() + 1].clone(); learned.0 = true }
+        if l.depth > 0 && !(l.mark is .Plain) && !learned.1 {
+            let outer = open[l.depth - 1].space
+            if l.space.starts_with(outer) { f.indent = l.space[outer.len()..].clone(); learned.1 = true }
+        }
+        open.truncate(l.depth)
+        if !(l.mark is .Plain) { open.push(Open { column: l.column, width: l.width, space: l.space.clone() }) }
+        rows.push(Row { id, depth: l.depth, text: l.text.clone(), mark: l.mark, task: l.task, raw: .Some(raw.clone()) })
+    }
+    // A blank line goes with whatever comes after it, unless it has spaces that say otherwise.
+    let i = rows.len()
+    while i > 1 { i -= 1; if rows[i - 1].plain() && rows[i - 1].text.len() == 0 { rows[i - 1].depth = std.num.max(rows[i - 1].depth, rows[i].depth) } }
+    find_lists(mut rows)
+    Note { rows: move rows, format: move f }
+}
+
+pub fn write_note(rows: Vec<Row>, f: Format) -> str {
+    let out: str = ""
+    let open: Vec<Open> = []
+    let numbers = Numbers {}
+    for i in 0..rows.len() {
+        let r = rows[i]
+        let n = numbers.next(r)
+        if r.plain() && r.text.trim().len() == 0 {
+            let next: u64 = if i + 1 < rows.len() { rows[i + 1].depth } else { 0 }
+            if r.raw is .Some(raw) && raw.trim().len() == 0 && std.num.max(inside(open, columns(without_return(raw))), next) == r.depth { out.push(raw) }
+            else {
+                if r.depth > next { let up = open[r.depth - 1]; out.push(up.space); for _ in 0..up.width { out.push(" ") } }
+                if f.returns { out.push("\r") }
+            }
+            out.push("\n")
+            continue
+        }
+        let line: str = ""
+        if r.raw is .Some(raw) && read_line(without_return(raw), open).says(r, n) { line = raw.clone() }
+        else { line = new_line(r, n, open, f); if f.returns { line.push("\r") } }
+        let l = read_line(without_return(line), open)
+        out.push(line)
+        open.truncate(l.depth)
+        if !r.plain() { open.push(Open { column: l.column, width: l.width, space: l.space.clone() }) }
+        out.push("\n")
+        if r.folded && !r.plain() && i + 1 < rows.len() && rows[i + 1].depth > r.depth {
+            let me = open[open.len() - 1]
+            out.push(me.space)
+            for _ in 0..me.width { out.push(" ") }
+            out.push(FOLDED)
+            if f.returns { out.push("\r") }
+            out.push("\n")
+        }
+    }
+    if !f.ends && out.ends_with("\n") {
+        out = out[0..out.len() - 1].clone()
+        // Unless the file itself ended in half a line break.
+        let half = rows.len() > 0 && rows[rows.len() - 1].raw is .Some(raw) && raw.ends_with("\r")
+        if !half && out.ends_with("\r") { out = out[0..out.len() - 1].clone() }
+    }
+    out
+}
+
+/// Whether a line still says what a row says.
+fn Line.says(l: Line, r: Row, n: u64) -> bool {
+    let same = match l.mark { .Bullet => r.mark is .Bullet, .Plain => r.plain(), .Number { from, .. } => r.mark is .Number { .. } && from == n }
+    same && l.depth == r.depth && l.task == r.task && l.text == r.text
+}
+
+/// Reads a line that comes after the bullets in `open`. It's inside the ones that start before it.
+fn read_line(line: str, open: Vec<Open>) -> Line {
+    let at: u64 = 0
+    let column: u64 = 0
+    while at < line.len() && (line.byte(at) == ' ' || line.byte(at) == '\t') { column = after(column, line.byte(at)); at += 1 }
+    let depth = inside(open, column)
+    let space = line[0..at].clone()
+    let (mark, size) = mark_of(line[at..])
+    if mark is .Plain {
+        // Whatever it's inside sets where the text starts. Any space after that is part of it.
+        let edge: u64 = if depth == 0 { 0 } else { open[depth - 1].column + open[depth - 1].width }
+        let from: u64 = 0
+        let c: u64 = 0
+        while from < at && c < edge { c = after(c, line.byte(from)); from += 1 }
+        let text = line[from..].clone()
+        if text.starts_with("\\") && looks_special(text[1..]) { text = text[1..].clone() }
+        return Line { depth, column, width: 0, space: line[0..from].clone(), mark, task: .None, text }
+    }
+    let text = if at + size < line.len() { line[at + size..].clone() } else { "" }
+    let task: Task = .None
+    if text.starts_with("[ ] ") || text == "[ ]" { task = .Todo }
+    if text.starts_with("[x] ") || text.starts_with("[X] ") || text == "[x]" { task = .Done }
+    if !(task is .None) { text = if text.len() > 4 { text[4..].clone() } else { "" } }
+    else if text.starts_with("\\") && looks_like_task(text[1..]) { text = text[1..].clone() }
+    Line { depth, column, width: size, space, mark, task, text }
+}
+
+/// How many of these a line that starts at `column` is inside.
+fn inside(open: Vec<Open>, column: u64) -> u64 {
+    let depth: u64 = 0
+    while depth < open.len() && open[depth].column < column { depth += 1 }
+    depth
+}
+
+/// A row that's new or has changed. It starts where it did before, or where the rows around it do.
+fn new_line(r: Row, n: u64, open: Vec<Open>, f: Format) -> str {
+    let mark = if r.plain() { "" } else if r.mark is .Number { .. } { "$n. " } else { "${f.bullet} " }
+    let task = match r.task { .None => "", .Todo => "[ ] ", .Done => "[x] " }
+    let odd = if r.plain() { looks_special(r.text) } else { r.task is .None && looks_like_task(r.text) }
+    let body = "$mark$task${if odd { "\\" } else { "" }}${r.text}"
+    if r.raw is .Some(raw) && raw.trim().len() > 0 {
+        let line = "${read_line(without_return(raw), open).space}$body"
+        if read_line(line, open).says(r, n) { return line }
+    }
+    let space: str = ""
+    if !r.plain() && r.depth < open.len() { space.push(open[r.depth].space) }
+    else if r.depth > 0 {
+        let up = open[r.depth - 1]
+        space.push(up.space)
+        // Inside "1. " other apps want at least three spaces.
+        if !r.plain() && columns(f.indent) >= up.width { space.push(f.indent) } else { for _ in 0..up.width { space.push(" ") } }
+    }
+    let line = "$space$body"
+    // Spaces at the start of plain text could put it inside something else, and then they have to go.
+    if r.plain() && !read_line(line, open).says(r, n) { "$space${body.trim_start()}" } else { line }
+}
+
+fn after(column: u64, b: u8) -> u64 { if b == '\t' { (column / 4 + 1) * 4 } else { column + 1 } }
+
+fn columns(space: str) -> u64 {
+    let c: u64 = 0
+    for i in 0..space.len() { c = after(c, space.byte(i)) }
+    c
+}
+
+/// What kind of row a line is, and how many characters say so.
+fn mark_of(body: str) -> (Mark, u64) {
+    if body.len() == 0 { return (.Plain, 0) }
+    let c = body.byte(0)
+    if (c == '-' || c == '*' || c == '+') && (body.len() == 1 || body.byte(1) == ' ') { return (.Bullet, 2) }
+    let k: u64 = 0
+    let n: u64 = 0
+    while k < body.len() && k < 9 && body.byte(k) >= '0' && body.byte(k) <= '9' { n = n * 10 + (body.byte(k) - '0').to_u64(); k += 1 }
+    if k > 0 && k + 1 < body.len() && body.byte(k) == '.' && body.byte(k + 1) == ' ' { return (.Number { from: n, step: 1 }, k + 2) }
+    (.Plain, 0)
+}
+
+/// Plain text that would be read back as something else. A backslash in front keeps it text.
+fn looks_special(text: str) -> bool {
+    let body = text.trim_start()
+    body == FOLDED || !(mark_of(body).0 is .Plain) || (text.starts_with("\\") && looks_special(text[1..]))
+}
+
+/// The same, for text after a bullet.
+fn looks_like_task(text: str) -> bool {
+    text.starts_with("[ ] ") || text.starts_with("[x] ") || text.starts_with("[X] ") || text == "[ ]" || text == "[x]"
+        || (text.starts_with("\\") && looks_like_task(text[1..]))
+}
+
+/// Counts through numbered lists, one row after another.
+pub struct Numbers { last: Vec<Option<u64>> = [] }
+
+/// The number a row has. For rows without one, it's 0.
+pub fn Numbers.next(mut n: Numbers, r: Row) -> u64 {
+    // Blank lines don't end a list.
+    if r.plain() && r.text.len() == 0 { return 0 }
+    n.last.truncate(r.depth + 1)
+    while n.last.len() <= r.depth { n.last.push(.None) }
+    let .Number { from, step } = r.mark else { n.last[r.depth] = .None; return 0 }
+    let me = if n.last[r.depth] is .Some(last) { last + step } else { from }
+    n.last[r.depth] = .Some(me)
+    me
+}
+
+/// Works out which numbered rows make a list, and what it starts at.
+fn find_lists(mut rows: Vec<Row>) {
+    // For each level, the first row of the list there, and how many rows it has so far.
+    let lists: Vec<Option<(u64, u64)>> = []
+    for i in 0..rows.len() {
+        if rows[i].plain() && rows[i].text.len() == 0 { continue }
+        let d = rows[i].depth
+        lists.truncate(d + 1)
+        while lists.len() <= d { lists.push(.None) }
+        let .Number { from, .. } = rows[i].mark else { lists[d] = .None; continue }
+        let .Some((first, count)) = lists[d] else { lists[d] = .Some((i, 1)); continue }
+        let .Number { from: start, step } = rows[first].mark else { continue }
+        if count == 1 && from == start { step = 0; rows[first].mark = .Number { from: start, step } }
+        rows[i].mark = .Number { from: start, step }
+        lists[d] = .Some((first, count + 1))
+    }
+}
+
+/// Which row line `line` of a note is.
+pub fn row_of_line(text: str, line: u64) -> u64 {
+    let at: u64 = 0
+    let n: u64 = 0
+    while n < line && at < text.len() { if text.byte(at) == '\n' { n += 1 }; at += 1 }
+    read_note(text[0..at]).rows.len()
+}
+
+pub fn Outline.from_markdown(text: str) -> Outline {
+    let note = read_note(text)
+    Outline.from_rows(move note.rows)
+}
+
+pub fn Outline.markdown(o: Outline) -> str { write_note(o.rows, Format {}) }
+
+/// The chosen rows as a note of their own, for the clipboard.
+pub fn Outline.copied(o: Outline) -> str {
+    let (first, end) = o.chosen()
+    let rows: Vec<Row> = []
+    // Rows picked from different levels each start at the edge, with what's inside them below.
+    let level = o.rows[first].depth
+    for i in first..end {
+        level = std.num.min(level, o.rows[i].depth)
+        rows.push(Row { depth: o.rows[i].depth - level, raw: .None, ..o.rows[i].clone() })
+    }
+    write_note(rows, Format {})
+}
+
+/// Text from another app, where every line becomes a bullet: lists with other bullets or indents,
+/// or plain lines.
+pub fn rows_from_text(text: str) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    let open: Vec<Open> = []
+    for raw in split_lines(text) {
+        let line = std.text.replace(without_return(raw), "• ", "- ")
+        if line.trim().len() == 0 { continue }
+        if line.trim() == FOLDED { let n = rows.len(); if n > 0 { rows[n - 1].folded = true }; continue }
+        let l = read_line(line, open)
+        open.truncate(l.depth)
+        open.push(Open { column: l.column, width: 2, space: "" })
+        let mark: Mark = if l.mark is .Plain { .Bullet } else { l.mark }
+        rows.push(Row { id: rows.len(), depth: l.depth, text: if l.mark is .Plain { l.text.trim_start() } else { l.text.clone() }, mark, task: l.task })
+    }
+    find_lists(mut rows)
+    rows
+}
+
+fn without_return(line: str) -> str { if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() } }
+
+/// The lines of some text, each with the \r some files have at the end.
+pub fn split_lines(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '\n' { out.push(text[from..i].clone()); from = i + 1 } }
+    if from < text.len() { out.push(text[from..].clone()) }
+    out
+}
