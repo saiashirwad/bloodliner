@@ -1,0 +1,171 @@
+/// Completing a [[link while it's typed: a few notes that fit, hanging under the caret.
+namespace bloodliner
+
+pub struct Suggest {
+    picks: Vec<Guess> = []
+    at: u64 = 0
+}
+
+pub struct Guess { name: str, hits: Vec<u64>, side_hits: Vec<u64> }
+
+@derive(Copy, Eq, Show)
+pub enum SuggestMsg { Step { down: bool }, Accept, Close, Point { at: u64 } }
+
+/// `Accept` means calling `Suggest.accept`. The list is done after either.
+@derive(Copy, Eq, Show)
+pub enum SuggestAct { Accept, Close }
+
+const MOST_GUESSES: u64 = 7
+
+/// The keys that belong to the list while it's open. Every other key goes on to the row.
+pub fn SuggestMsg.from_key(key: ui.KeyIn, mods: ui.Mods) -> Option<SuggestMsg> {
+    if mods == (ui.Mods { ctrl: true }) {
+        return match key { .Char { ch: 'n' } => .Some(.Step { down: true }), .Char { ch: 'p' } => .Some(.Step { down: false }), _ => .None }
+    }
+    if mods != (ui.Mods {}) { return .None }
+    match key {
+        .Up => .Some(.Step { down: false })
+        .Down => .Some(.Step { down: true })
+        .Enter | .Tab => .Some(.Accept)
+        .Escape => .Some(.Close)
+        _ => .None
+    }
+}
+
+/// Where an unfinished link is: what's typed so far, and where the note's name ends.
+@derive(Copy)
+struct Opening { from: u64, to: u64, closed: bool }
+
+/// Nothing, unless the caret is in an unfinished [[link.
+pub fn suggest(l: Library, note: str, text: str, caret: u64) -> Option<Suggest> {
+    let open = opening(text, caret)?
+    // Walking through a link that already leads somewhere isn't writing one.
+    if open.closed && l.resolve(text[open.from..open.to], note) is .Some(_) { return .None }
+    let f = Finder.of(text[open.from..caret])
+    let found: Vec<Found> = []
+    let home = folder_of(note)
+    for i in 0..l.notes.len() {
+        let name = l.notes[i].name
+        if name == note || !can_link(name) { continue }
+        let .Some(score) = f.score_note(name) else { continue }
+        if is_called(name, std.text.lower(text[open.from..caret].trim())) { score += EXACTLY }
+        // Notes next to this one are likelier, then the ones with the shortest names.
+        let late = title_of(name).len() + if folder_of(name) == home { 0 } else { 1000 }
+        found.push(Found { score, late, thing: .Note { i } })
+    }
+    if found.len() == 0 { return .None }
+    sort_found(mut found)
+    let out = Suggest {}
+    for at in found {
+        if out.picks.len() == MOST_GUESSES { break }
+        if at.thing is .Note { i } {
+            let (hits, side_hits) = f.note_hits(l.notes[i].name)
+            out.picks.push(Guess { name: l.notes[i].name.clone(), hits, side_hits })
+        }
+    }
+    .Some(out)
+}
+
+/// A link can't have these in it, and a file can.
+fn can_link(name: str) -> bool { !name.contains("[") && !name.contains("]") && !name.contains("|") }
+
+fn opening(text: str, caret: u64) -> Option<Opening> {
+    let from = caret
+    loop {
+        if from < 2 { return .None }
+        if text.byte(from - 1) == '[' && text.byte(from - 2) == '[' { break }
+        let c = text.byte(from - 1)
+        if c == '[' || c == ']' || c == '|' { return .None }
+        from -= 1
+    }
+    if in_code(text, from) { return .None }
+    let to = caret
+    while to < text.len() && text.byte(to) != '[' && text.byte(to) != ']' && text.byte(to) != '|' { to += 1 }
+    let closed = to < text.len() && text.byte(to) != '[' && find(text, "]]", to, text.len()) is .Some(_)
+    .Some(Opening { from, to: if closed { to } else { caret }, closed })
+}
+
+fn in_code(text: str, at: u64) -> bool {
+    for p in read_inline(text, .None).pieces { if p.look.code && p.from < at && at <= p.to { return true } }
+    false
+}
+
+pub fn Suggest.on(mut s: Suggest, move msg: SuggestMsg) -> Option<SuggestAct> {
+    match msg {
+        .Step { down } => s.step(down)
+        .Point { at } => if at < s.picks.len() { s.at = at }
+        .Accept => return .Some(.Accept)
+        .Close => return .Some(.Close)
+    }
+    .None
+}
+
+pub fn Suggest.step(mut s: Suggest, down: bool) {
+    let n = s.picks.len()
+    if n > 0 { s.at = if down { (s.at + 1) % n } else { (s.at + n - 1) % n } }
+}
+
+/// The row's new text and caret. `text` and `caret` are the ones `suggest` was given.
+pub fn Suggest.accept(s: Suggest, l: Library, note: str, text: str, caret: u64) -> (str, u64) {
+    let .Some(open) = opening(text, caret) else { return (text.clone(), caret) }
+    let .Some(i) = l.find(s.picks[s.at].name) else { return (text.clone(), caret) }
+    let out = "${text[0..open.from]}${l.link_to(i, note)}"
+    let rest = open.to
+    if open.closed {
+        // What the link says, as in [[Note|what it says]], stays.
+        let end = (find(text, "]]", open.to, text.len()) ?? open.to) + 2
+        out.push(text[open.to..end])
+        rest = end
+    } else {
+        out.push("]]")
+        if rest < text.len() && text.byte(rest) == ']' { rest += 1 }
+    }
+    let at = out.len()
+    out.push(text[rest..])
+    (out, at)
+}
+
+// Drawing
+
+const SUGGEST_WIDTH: f32 = 340.0
+const GUESS_HEIGHT: f32 = 28.0
+const SUGGEST_PAD: f32 = 5.0
+/// How far above the point it goes when it's above, so the line with the caret still shows.
+const LINE_ROOM: f32 = 28.0
+
+/// Draws it with its corner at x, y in the open stack, above that point if there's no room below.
+/// The stack has to fill the window's height, because that's what decides whether there's room.
+pub fn draw_suggest(s: Suggest, x: f32, y: f32, mut v: ui.View<SuggestMsg>) {
+    let h = s.picks.len().to_f32() * GUESS_HEIGHT + SUGGEST_PAD * 2.0
+    let below = y + h + 8.0 <= v.height()
+    let top = std.num.max(if below { y } else { y - LINE_ROOM - h }, 0.0)
+    let left = std.num.max(std.num.min(x, v.width() - SUGGEST_WIDTH - 8.0), 0.0)
+    let float = v.style(ui.Style { overlay: true, blocks_input: false })
+    let frame = v.style(ui.Style { bg: .Some(ink(PANEL)), border: .Some(ink(EDGE)), border_w: 1.0, radius: 6.0, pad: ui.Insets.all(SUGGEST_PAD) })
+    v.stack("suggest", ui.Box { style: float, w: .Fill, h: .Fill, pad: ui.Insets { left, top } }) { mut v =>
+        v.col("list", ui.Box { style: frame, w: .Fixed(SUGGEST_WIDTH), h: .Fixed(h) }) { mut v =>
+            for i in 0..s.picks.len() { draw_guess(s, i, mut v) }
+        }
+    }
+}
+
+fn draw_guess(s: Suggest, i: u64, mut v: ui.View<SuggestMsg>) {
+    let g = s.picks[i]
+    let on = i == s.at
+    let style = v.style(ui.Style { bg: .Some(if on { ink(RED) } else { ui.Color.clear() }), radius: 4.0, pad: ui.Insets { left: 9.0, right: 9.0 } })
+    let folder = folder_of(g.name).to_owned()
+    let letters = ((SUGGEST_WIDTH - SUGGEST_PAD * 2.0 - 18.0) / (12.0 * LETTER)).floor().to_u64()
+    let side = std.num.min(letters_in(folder), 16)
+    v.row_at("guess", i, ui.Box { style, h: .Fixed(GUESS_HEIGHT), align: .Center }) { mut v =>
+        draw_marked("title", title_of(g.name), g.hits, letters - side - 2, 12.0, if on { BLACK } else { WHITE }, on, mut v)
+        v.space()
+        draw_marked("folder", folder, g.side_hits, 16, 12.0, if on { BLACK } else { GREY }, on, mut v)
+    }
+    v.describe(if on { ui.SELECTED } else { 0 }, "")
+    // Pressing the mouse means the one under it, which moving there has already selected.
+    v.on_input { move e => match e.kind {
+        .Move => if on { .Pass } else { .Send(.Point { at: i }) }
+        .Down { .. } => .Send(.Accept)
+        _ => .Pass
+    } }
+}

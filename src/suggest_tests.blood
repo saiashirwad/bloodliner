@@ -1,0 +1,75 @@
+namespace bloodliner
+
+fn names_of(s: Option<Suggest>) -> Vec<str> { if s is .Some(x) { [g.name.clone() for g in x.picks] } else { [] } }
+
+test "accepting writes a link to the note that was picked, and changes nothing else" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let l = some_library(mut random)
+    let note = l.notes[random.pick(l.notes.len())].name.clone()
+    let before = ["", "see ", "**a** [[Plan]] ", "`x` é "][random.pick(4)].clone()
+    let typed = ["", "pl", "Plan", "wo", "work/pl", "caf", "c#"][random.pick(7)].clone()
+    let after = ["", " and more", "]]", "]] and more", "]", "an|this one]] x", " [[Ideas]]"][random.pick(7)].clone()
+    let text = "$before[[$typed$after"
+    let caret = before.len() + 2 + typed.len()
+    let .Some(s) = suggest(l, note, text, caret) else { return }
+    assert s.picks.len() > 0 && s.picks.len() <= MOST_GUESSES
+    for _ in 0..random.pick(9) { s.step(random.pick(3) > 0) }
+    let (out, at) = s.accept(l, note, text, caret)
+    assert out.starts_with(before) && out[0..at].ends_with("]]")
+    let kept = match after { "]" => "", "]]" => "", "]] and more" => " and more", "an|this one]] x" => " x", _ => after.clone() }
+    assert out[at..] == kept
+    // The link that ends at the caret is the new one.
+    let found = false
+    for link in read_inline(out, .None).links {
+        if link.to == at && link.target is .Note(to) { found = l.resolve(to, note) == l.find(s.picks[s.at].name) }
+    }
+    assert found
+    // And it's finished, so nothing hangs under it any more.
+    assert suggest(l, note, out, at) is .None && suggest(l, note, out, at - 2) is .None
+}
+
+test "it only shows while a link is being typed" {
+    let l = Library { root: "/n" }
+    for name in ["Plan", "Work/Plan", "Work/Place", "Garden", "a]b plan"] { l.put(name, "", Stamp {}) }
+    assert names_of(suggest(l, "Garden", "see [[pla", 9)) == ["Plan", "Work/Plan", "Work/Place"]
+    assert names_of(suggest(l, "Work/Place", "[[pla", 5)) == ["Work/Plan", "Plan"]
+    let none: [(str, u64); 9] = [("", 0), ("pla", 3), ("[pla", 4), ("[[pla", 1), ("[[Plan]] x", 10), ("[[Plan]]", 6), ("[[Plan|pla", 10), ("`[[pla`", 6), ("[[zzz", 5)]
+    for (text, caret) in none { assert suggest(l, "Garden", text, caret) is .None }
+}
+
+test "the list takes its own keys and leaves the rest" {
+    assert SuggestMsg.from_key(.Down, ui.Mods {}) == .Some(.Step { down: true })
+    assert SuggestMsg.from_key(.Tab, ui.Mods {}) == .Some(.Accept)
+    assert SuggestMsg.from_key(.Tab, ui.Mods { shift: true }) == .None
+    assert SuggestMsg.from_key(.Enter, ui.Mods { cmd: true }) == .None
+    assert SuggestMsg.from_key(.Left, ui.Mods {}) == .None
+}
+
+struct Sheet { s: Suggest, y: f32, last: Option<SuggestAct> = .None }
+
+fn draw_sheet(p: Sheet, mut v: ui.View<SuggestMsg>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill }) { mut v => draw_suggest(p.s, 100.0, p.y, mut v) }
+}
+
+fn on_page(mut p: Sheet, move m: SuggestMsg, move c: ui.Cmds<SuggestMsg>) -> ui.Cmds<SuggestMsg> {
+    if p.s.on(m) is .Some(act) { p.last = .Some(act) }
+    move c
+}
+
+test "it hangs below the caret, or above where there's no room, and takes clicks" {
+    let l = Library { root: "/n" }
+    for name in ["Plan", "Work/Plan", "Work/Place"] { l.put(name, "", Stamp {}) }
+    let .Some(s) = suggest(l, "", "[[pla", 5) else { return }
+    let h = 3.0 * GUESS_HEIGHT + SUGGEST_PAD * 2.0
+    for (y, top) in [(200.0f32, 200.0f32), (690.0, 690.0 - LINE_ROOM - h)] {
+        let p = Sheet { s: s.clone(), y }
+        let shell = ui.FakeShell {}
+        let w = ui.Scene.open<SuggestMsg>(512, 1000.0, 700.0)
+        let _ = w.step_with(p, mut shell, ui.OutlineText {}, draw_sheet)
+        let second = top + SUGGEST_PAD + GUESS_HEIGHT * 1.5
+        w.input_with(mut p, .Move { x: 150.0, y: second }, draw_sheet, on_page)
+        assert p.s.at == 1
+        w.input_with(mut p, .Down { x: 150.0, y: second }, draw_sheet, on_page)
+        assert p.last == .Some(.Accept)
+    }
+}
