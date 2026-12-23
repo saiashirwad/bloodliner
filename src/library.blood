@@ -113,6 +113,9 @@ fn decoded(link: str) -> str {
 fn Library.resolve_name(l: Library, link: str, from: str) -> Option<u64> {
     let want = std.text.lower(link.trim())
     if want.ends_with(".md") { want = want[0..want.len() - 3].clone() }
+    // These lead to a folder.
+    let end = title_of(want)
+    if end == "" || end == "." || end == ".." { return .None }
     if want.starts_with("/") { return l.names.lookup_str(want[1..]) }
     if walk_from(std.text.lower(folder_of(from)), want) is .Some(near) {
         if l.names.lookup_str(near) is .Some(i) { return .Some(i) }
@@ -193,26 +196,29 @@ pub fn is_fence(line: str) -> bool {
 pub fn Library.mentions(l: Library, name: str) -> Vec<Place> {
     let out: Vec<Place> = []
     let .Some(me) = l.find(name) else { return out }
+    let title = wanted(title_of(l.notes[me].name))
     for i in 0..l.notes.len() {
         if i == me { continue }
         let e = l.notes[i]
+        // Most notes don't have the title in them at all. Codes in a link can hide it.
+        if !title.is_in(e.text) && !e.text.contains("%") { continue }
         let last: Option<u64> = .None
+        // Links are in order, so each line is looked for from the one before it.
+        let at: u64 = 0
+        let n: u64 = 0
         for p in e.links {
-            if last == .Some(p.line) || l.resolve(p.to, e.name) != .Some(me) { continue }
+            if last == .Some(p.line) || !(title.is_in(p.to) || p.to.contains("%")) || l.resolve(p.to, e.name) != .Some(me) { continue }
             last = .Some(p.line)
-            out.push(Place { name: e.name.clone(), line: p.line, text: line_of(e.text, p.line) })
+            while n < p.line { at = line_end(e.text, at) + 1; n += 1 }
+            out.push(Place { name: e.name.clone(), line: p.line, text: bare(e.text[at..line_end(e.text, at)]) })
         }
     }
     out
 }
 
-/// A line without its bullet, checkbox or indent.
-fn line_of(text: str, line: u64) -> str {
-    let n: u64 = 0
-    for l in split_lines(text) { if n == line { return bare(l) }; n += 1 }
-    ""
-}
+fn line_end(text: str, from: u64) -> u64 { (try text.find_from("\n", from)).ok() ?? text.len() }
 
+/// A line without its bullet, checkbox or indent.
 fn bare(line: str) -> str {
     let out = line.trim()
     for mark in ["- ", "* ", "[ ] ", "[x] ", "[X] "] { if out.starts_with(mark) { out = out[mark.len()..].clone() } }

@@ -101,7 +101,7 @@ test "links find the nearest note, and paths mean what they say" {
     let cases = [
         ("Plan", "Work/Ideas", "Work/Plan"), ("/Plan", "Work/Ideas", "Plan"), ("../Plan.md", "Work/Ideas", "Plan"), ("roses", "Plan", "Home/Garden/Roses")
         ("Work/Ideas#Next", "Plan", "Work/Ideas"), ("Ideas.md", "Plan", "Work/Ideas"), ("C# tips", "Plan", "C# tips"), ("c#%20tips.md#Loops", "Plan", "C# tips")
-        ("Nowhere", "Plan", ""), ("../../../Plan", "Work/Ideas", "")
+        ("Nowhere", "Plan", ""), ("../../../Plan", "Work/Ideas", ""), ("./", "Plan/Ideas", ""), ("..", "Plan/Old/Ideas", ""), ("Plan/", "Work/Ideas", "")
     ]
     for (link, from, to) in cases {
         let found = if l.resolve(link, from) is .Some(i) { l.notes[i].name.clone() } else { "" }
@@ -221,4 +221,21 @@ test "search finds letters with accents, capitals or not" {
     let l = Library { root: "/n" }
     l.put("A", "- ÉCOLE\n- école\n- ecole\n", Stamp {})
     assert l.search("école", 9).len() == 2 && l.search("ÉCOLE", 9).len() == 2 && l.search("É", 1).len() == 1
+}
+
+test "mentions are the lines whose links lead there" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let l = some_library(mut random)
+    for me in 0..l.notes.len() {
+        let want: Vec<str> = []
+        for i in 0..l.notes.len() {
+            let e = l.notes[i]
+            let lines = split_lines(e.text)
+            for n in 0..lines.len() {
+                let here = e.links.any { p => p.line == n && l.resolve(p.to, e.name) == .Some(me) }
+                if i != me && here { want.push("${e.name} $n ${lines[n][2..]}") }
+            }
+        }
+        assert ["${p.name} ${p.line} ${p.text}" for p in l.mentions(l.notes[me].name)] == want
+    }
 }
