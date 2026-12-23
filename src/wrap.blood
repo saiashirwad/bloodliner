@@ -9,6 +9,7 @@ pub struct Widths { letter: f32 = LETTER, odd: Map<str, f32> = Map.new() }
 pub fn Widths.of(w: Widths, letter: str) -> f32 {
     if w.odd.lookup(letter) is .Some(known) { return known }
     // Until it's been measured, a fair guess.
+    if is_emoji(letter) { return 1.36 }
     if letter.len() >= 3 && kind(std.text.decode_char(letter, 0).c) is .Wide | .WideOpen { 1.0 } else { w.letter }
 }
 
@@ -16,9 +17,9 @@ pub fn Widths.of(w: Widths, letter: str) -> f32 {
 @derive(Copy)
 pub struct Stop { at: u64, line: u64, x: f32 }
 
-/// A stretch of one line that's drawn in one go.
+/// A stretch of one line that's drawn in one go. Emoji each have their own.
 @derive(Copy)
-pub struct Run { from: u64, to: u64, line: u64, x: f32, w: f32, look: Look }
+pub struct Run { from: u64, to: u64, line: u64, x: f32, w: f32, look: Look, emoji: bool = false }
 
 pub struct Flow {
     /// How far the text reaches on each line, not counting the spaces at its end.
@@ -28,7 +29,7 @@ pub struct Flow {
 }
 
 @derive(Copy)
-struct Glyph { at: u64, to: u64, c: u32, w: f32, look: Look, hidden: bool }
+struct Glyph { at: u64, to: u64, c: u32, w: f32, look: Look, hidden: bool, emoji: bool }
 
 pub fn flow(text: str, pieces: Vec<Piece>, widths: Widths, size: f32, width: f32) -> Flow {
     let g = glyphs(text, pieces, widths, size)
@@ -65,7 +66,7 @@ fn glyphs(text: str, pieces: Vec<Piece>, widths: Widths, size: f32) -> Vec<Glyph
             let to = if easy { k + 1 } else { std.num.min(text.next_grapheme(k), p.to) }
             let c: u32 = if b < 0x80 { b.to_u32() } else { std.text.decode_char(text, k).c }
             let w = size * (if easy { widths.letter } else { widths.of(text[k..to]) })
-            out.push(Glyph { at: k, to, c, w, look: p.look, hidden: p.hidden })
+            out.push(Glyph { at: k, to, c, w, look: p.look, hidden: p.hidden, emoji: !easy && is_emoji(text[k..to]) })
             k = to
         }
     }
@@ -94,10 +95,10 @@ fn Flow.put(mut f: Flow, g: Glyph, mut x: f32, width: f32) {
     let line = f.lines.len()
     if !g.hidden {
         let n = f.runs.len()
-        if n > 0 && f.runs[n - 1].line == line && f.runs[n - 1].to == g.at && f.runs[n - 1].look == g.look {
+        if !g.emoji && n > 0 && !f.runs[n - 1].emoji && f.runs[n - 1].line == line && f.runs[n - 1].to == g.at && f.runs[n - 1].look == g.look {
             f.runs[n - 1].to = g.to
             f.runs[n - 1].w += g.w
-        } else { f.runs.push(Run { from: g.at, to: g.to, line, x, w: g.w, look: g.look }) }
+        } else { f.runs.push(Run { from: g.at, to: g.to, line, x, w: g.w, look: g.look, emoji: g.emoji }) }
         x += g.w
     }
     f.stops.push(Stop { at: g.to, line, x: std.num.min(x, std.num.max(width, g.w)) })

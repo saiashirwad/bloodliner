@@ -85,6 +85,7 @@ fn draw_page(a: App, mut v: ui.View<Msg>) {
     // Everything below is a real control, and so has to come after what's painted.
     for r in p.rows {
         if r.y > a.scroll + view || r.y + r.h < a.scroll { continue }
+        draw_emojis(a, r, mut v)
         for s in r.pictures { if picture_file(a.library.root, a.name, s.place) is .Some(f) { draw_picture(a.pictures, f, r.left, s.y - a.scroll, a.room_for(r.left), mut v) } }
     }
     draw_typing(a, mut v)
@@ -181,14 +182,24 @@ fn draw_row(a: App, k: u64, path: Vec<Lead>, mut v: ui.View<Msg>) {
     }
     if current && !selecting { draw_selection(a, k, mut v) }
 
-    let typed = a.typed().to_owned()
-    let text = if current && !selecting { typed[0..] } else { r.text[0..] }
+    let text = a.text_of(i)
     if text.len() == 0 && a.outline.rows.len() == 1 { write(mut v, "Start writing. [[ links to a note, and ⌘K does everything else.", p.left, top, p.line, mono(p.size), ink(0x4A4A4A)) }
     let hot_link: Option<u64> = if a.hover is .Link { i: at, n, .. } && at == i { .Some(n) } else { .None }
-    for run in p.flow.runs { draw_run(a, p, r, text, run, top, picked, hot_link, mut v) }
+    for run in p.flow.runs { draw_run(p, r, text, run, top, picked, hot_link, mut v) }
 }
 
-fn draw_run(a: App, p: Placed, r: Row, text: str, run: Run, top: f32, picked: bool, hot_link: Option<u64>, mut v: ui.View<Msg>) {
+/// What row `i` says. In the current one, that includes any unfinished input.
+fn App.text_of(a: App, i: u64) -> str { if i == a.outline.at && !a.outline.selecting() { a.typed().to_owned() } else { a.outline.rows[i].text.clone() } }
+
+fn draw_emojis(a: App, p: Placed, mut v: ui.View<Msg>) {
+    for run in p.flow.runs {
+        if !run.emoji { continue }
+        let faint = a.outline.rows[p.i].task is .Done
+        draw_emoji(a.text_of(p.i)[run.from..run.to].clone(), p.left + run.x, p.y - a.scroll + p.top + run.line.to_f32() * p.line, p.line, run.w, if faint { 0.45 } else { 1.0 }, mut v)
+    }
+}
+
+fn draw_run(p: Placed, r: Row, text: str, run: Run, top: f32, picked: bool, hot_link: Option<u64>, mut v: ui.View<Msg>) {
     let look = run.look
     let x = p.left + run.x
     let y = top + run.line.to_f32() * p.line
@@ -202,8 +213,7 @@ fn draw_run(a: App, p: Placed, r: Row, text: str, run: Run, top: f32, picked: bo
     if look.link && !look.mark { block(mut v, x, base + 2.5, run.w, 1.0, ink(if picked { BLACK } else { RED }, if done { 0.5 } else { 1.0 })) }
     if (look.strike || done) && !look.mark { block(mut v, x, base - p.size * 0.27, run.w, 1.0, ink(if picked { BLACK } else { GREY })) }
     let face = if look.bold && look.italic { BOLD_ITALIC } else if look.bold { BOLD } else if look.italic { ITALIC } else { REGULAR }
-    write(mut v, text[run.from..run.to].clone(), x, y, p.line, mono(p.size, face), ink(color))
-    let _ = a.scroll
+    if !run.emoji { write(mut v, text[run.from..run.to].clone(), x, y, p.line, mono(p.size, face), ink(color)) }
 }
 
 fn draw_check(a: App, i: u64, done: bool, picked: bool, x: f32, mid: f32, mut v: ui.View<Msg>) {

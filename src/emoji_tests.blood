@@ -1,0 +1,13 @@
+namespace bloodliner
+
+test "emoji are told apart from letters and plain symbols" {
+    for letter in ["😀", "👩🏽‍💻", "❤️", "🇮🇳", "1️⃣", "✅", "⭐", "🫠", "☕", "🟥"] { assert is_emoji(letter) }
+    for letter in ["a", "é", "日", "한", "→", "✓", "❤", "…", "ß", "я", "€", "⌘", "𝒳", "1"] { assert !is_emoji(letter) }
+}
+
+test "every emoji gets a gap of its own, and the text around it stays together" {
+    let text = "ok 👩🏽‍💻❤️ then **go 🎉!**"
+    let f = flow(text, read_inline(text, .None).pieces, Widths {}, 14.0, 900.0)
+    assert [text[r.from..r.to].clone() for r in f.runs] == ["ok ", "👩🏽‍💻", "❤️", " then ", "go ", "🎉", "!"]
+    assert [r.emoji for r in f.runs] == [false, true, true, false, false, true, false]
+}
