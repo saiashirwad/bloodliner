@@ -54,7 +54,7 @@ test "rows follow each other without gaps, and nothing sticks out" (seed: u64) {
     let y = HEAD
     for k in 0..p.rows.len() {
         let r = p.rows[k]
-        assert r.i == shown[k] && (r.y - y).abs() < 0.01 && r.h > 20.0
+        assert r.i == shown[k] && (r.y - y).abs() < 0.01 && r.h >= LINE
         assert p.find(r.i) == .Some(k) && p.row_at(r.y + 1.0) == k && p.row_at(r.y + r.h - 1.0) == k
         for w in r.flow.lines { assert r.left + w <= std.num.max(p.left + p.width, r.left + 60.0) + 0.01 }
         for s in r.pictures {
