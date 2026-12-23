@@ -419,7 +419,11 @@ fn command_choice(command: Command, mut f: Finder) -> Choice {
 /// How much of a line shows before the part that matched.
 const LINE_LEAD: u64 = 16
 
-fn line_choice(place: Place, sign: str, typed: str) -> Choice {
+fn line_choice(found: Place, sign: str, typed: str) -> Choice {
+    // It reads better without its marks, unless what was typed is only in one of those.
+    let plain = plain_text(found.text)
+    let shows = (try std.text.find_fold_from(plain, typed, 0)).ok() is .Some(_)
+    let place = Place { name: found.name.clone(), line: found.line, text: if shows { plain } else { found.text.clone() } }
     let c = Choice { sign: sign.clone(), text: place.text.clone(), side: title_of(place.name).to_owned(), act: .Some(.Open { name: place.name.clone(), line: .Some(place.line) }) }
     let .Some(at) = (try std.text.find_fold_from(place.text, typed, 0)).ok() else { return c }
     let from: u64 = 0

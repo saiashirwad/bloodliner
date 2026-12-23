@@ -243,3 +243,13 @@ test "typing, arrows, the mouse and Escape all reach it" {
     send(mut w, mut d, .Key { key: .Escape })
     assert d.last == .Some(.Close)
 }
+
+test "a line that's found reads the way it does in the note" {
+    let l = Library { root: "/n" }
+    l.put("Tips", "- Press **Shift-Tab** to go to [[Plan|the plan]]\n- [site](https://x.yz/shift)\n", Stamp {})
+    let p = Palette.open(.Find, l, [])
+    p.search("shift-tab", l)
+    assert p.list[0].text == "Press Shift-Tab to go to the plan"
+    p.search("x.yz", l)
+    assert p.list[0].text == "[site](https://x.yz/shift)"
+}
