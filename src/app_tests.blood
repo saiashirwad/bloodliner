@@ -1277,3 +1277,16 @@ test "Enter replaces the text that's selected" {
         assert b.rows() == "- one \n- \n"
     }
 }
+
+test "a link to a note opens it, even next to a folder with its name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Home", "- [[Plan]]\n")?
+        put("Plan", "- a\n")?
+        put("Plan/Old", "- b\n")?
+        let b = Bench.open("Home")?
+        b.stage.app.outline.go(0, 3)
+        b.stage.app.sync()
+        b.cmd('o')
+        assert b.stage.app.name == "Plan"
+    }
+}

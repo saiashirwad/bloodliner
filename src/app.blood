@@ -540,7 +540,7 @@ fn App.go_to_line(mut a: App, line: u64) {
 
 fn App.reveal(mut a: App, name: str, folder: bool) needs { World } {
     let file = if folder { "${a.library.root}/$name" } else { a.library.file(name) }
-    try { ui.desktop.reveal_file(file)? } catch { _ => a.problem = "Couldn't show that in Finder." }
+    a.show_file(file)
 }
 
 pub fn App.run(mut a: App, command: Command) needs { World } {
@@ -620,7 +620,7 @@ fn App.follow_link(mut a: App, to: Target) needs { World } {
         .Tag(tag) => a.ask_for(tag)
         .Note(name) => {
             // A link can also go to some other file, such as a PDF. That opens where it is.
-            if a.file_at(name) is .Some(file) { try { ui.desktop.reveal_file(file)? } catch { _ => a.problem = "Couldn't show that in Finder." }; return }
+            if a.file_at(name) is .Some(file) { a.show_file(file); return }
             if a.library.resolve(name, a.name) is .Some(i) {
                 let goal = a.library.notes[i].name.clone()
                 a.open(goal)
@@ -634,13 +634,17 @@ fn App.follow_link(mut a: App, to: Target) needs { World } {
     }
 }
 
-/// The file a link leads to, if it's a file and not a note.
+/// The file or folder a link leads to, if that's not a note. [[Plan]] is the note, even next to a
+/// folder called Plan.
 fn App.file_at(a: App, place: str) -> Option<str> needs { World } {
     let .Some(file) = picture_file(a.library.root, a.name, place) else { return .None }
     let path = a.pictures.path(file)
-    if path.ends_with(".md") || !((try std.sys.Fs.exists(path)).ok() ?? false) { return .None }
+    let .Some(about) = (try std.sys.Fs.stat(path)).ok() else { return .None }
+    if path.ends_with(".md") || (about.kind is .Dir && !place.ends_with("/") && a.library.resolve(place, a.name) is .Some(_)) { return .None }
     .Some(path)
 }
+
+fn App.show_file(mut a: App, file: str) needs { World } { try { ui.desktop.reveal_file(file)? } catch { _ => a.problem = "Couldn't show that in Finder." } }
 
 /// [[Note#Heading]] goes to that heading.
 fn App.go_to_heading(mut a: App, link: str) {
