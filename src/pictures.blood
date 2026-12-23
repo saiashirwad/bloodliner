@@ -137,6 +137,31 @@ fn hex(b: u8) -> u8 {
     if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else { 16 }
 }
 
+/// Whether macOS can show a file like this one.
+pub fn is_picture(path: str) -> bool {
+    let end = std.text.lower(path)
+    for kind in [".png", ".jpg", ".jpeg", ".heic", ".heif", ".gif", ".webp", ".tif", ".tiff", ".bmp"] { if end.ends_with(kind) { return true } }
+    false
+}
+
+/// A file written the way it goes in a link.
+pub fn file_link(path: str) -> str { escape(path) }
+
+/// Copies a picture next to the note, and answers the Markdown to insert.
+pub fn copy_picture(root: str, note: str, path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "$root/${join_name(folder_of(note).to_owned(), "assets")}"
+    std.sys.Fs.make_dir_all(folder)?
+    let file = path[after_folder(path)..].clone()
+    let dot = std.text.rfind(file, ".") ?? file.len()
+    let name = file[0..dot].clone()
+    let kind = file[dot..].clone()
+    let to = "$name$kind"
+    let n: u64 = 2
+    while std.sys.Fs.exists("$folder/$to")? { to = "$name $n$kind"; n += 1 }
+    let _ = std.sys.Fs.copy_file_with(path, "$folder/$to", std.sys.CopyOptions {})?
+    "![${std.text.replace(std.text.replace(name, "[", ""), "]", "")}](assets/${escape(to)})"
+}
+
 /// Everything that would end a link early, or mean something else in an address.
 fn escape(path: str) -> str {
     let out: str = ""

@@ -164,7 +164,8 @@ fn Inline.note_link(mut o: Inline, text: str, start: u64, i: u64, to: u64, look:
 fn Inline.web_link(mut o: Inline, text: str, start: u64, i: u64, to: u64, look: Look, near: Option<Near>) -> u64 {
     let open = if text.byte(i) == '!' { i + 1 } else { i }
     let .Some(mid) = find(text, "](", open + 1, to) else { return i }
-    if mid == open + 1 || text[open + 1..mid].contains("[") || text[open + 1..mid].contains("]") { return i }
+    // Pictures often have nothing between the brackets.
+    if (mid == open + 1 && open == i) || text[open + 1..mid].contains("[") || text[open + 1..mid].contains("]") { return i }
     // Addresses can have brackets of their own.
     let deep: u64 = 1
     let end = mid + 2

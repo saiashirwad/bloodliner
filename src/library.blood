@@ -39,6 +39,9 @@ const MOST: u64 = 20000
 
 pub fn title_of(name: str) -> view str { name[after_folder(name)..] }
 
+/// The last part of a path.
+pub fn leaf(path: str) -> str { path[after_folder(path)..].clone() }
+
 pub fn folder_of(name: str) -> view str {
     let at = after_folder(name)
     if at == 0 { name[0..0] } else { name[0..at - 1] }
@@ -185,7 +188,10 @@ fn line_of(text: str, line: u64) -> str {
 fn bare(line: str) -> str {
     let out = line.trim()
     for mark in ["- ", "* ", "[ ] ", "[x] ", "[X] "] { if out.starts_with(mark) { out = out[mark.len()..].clone() } }
-    while out.starts_with("#") { out = out[1..].clone() }
+    // A heading's marks go, and a tag at the start stays.
+    let hashes: u64 = 0
+    while hashes < out.len() && out.byte(hashes) == '#' { hashes += 1 }
+    if hashes < out.len() && out.byte(hashes) == ' ' { out = out[hashes..].clone() }
     out.trim()
 }
 
@@ -318,6 +324,19 @@ fn write_file(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError
 /// What a note's file says right now. Nothing, if it's gone.
 pub fn Library.read(l: Library, name: str) -> Option<str> needs { std.sys.Fs } {
     (try std.sys.Fs.read_text(l.file(name))).ok()
+}
+
+/// A name nothing has yet: "Plan", or else "Plan 2" and so on.
+pub fn Library.free_name(l: Library, name: str) -> str {
+    let out = name.clone()
+    let n: u64 = 2
+    while l.find(out) is .Some(_) { out = "$name $n"; n += 1 }
+    out
+}
+
+/// Remembers what a note's file says, when someone else has read it.
+pub fn Library.note_seen(mut l: Library, name: str, text: str) needs { std.sys.Fs } {
+    l.put(name, text, (try stamp_of(l.file(name))).ok() ?? Stamp {})
 }
 
 /// Writes a note. The old file stays as it was until the new one is complete.

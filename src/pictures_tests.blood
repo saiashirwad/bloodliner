@@ -130,7 +130,7 @@ test "a picture's place is a file, unless it's on the web" {
 
 test "only pictures count as pictures" {
     let row = "![a cat](a.png) and [a file](b.png), [[c.png]] ![](d.png) ![dog](https://e.f/g.png)"
-    assert pictures_in(row, read_inline(row, .None)) == ["a.png", "https://e.f/g.png"]
+    assert pictures_in(row, read_inline(row, .None)) == ["a.png", "d.png", "https://e.f/g.png"]
 }
 
 test "missing and broken pictures have a size, and are looked at again" {
