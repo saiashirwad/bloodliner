@@ -17,3 +17,11 @@ test "a row is always one line" {
     assert o.rows[0].text == "one two  three "
     assert Outline.from_markdown(o.markdown()).rows.len() == 1
 }
+
+test "zooming to a row that's gone, or has no room inside, zooms all the way out" {
+    let o = Outline.from_markdown("- a\nwords\n")
+    o.zoom_to(.Some(99))
+    assert o.zoom is .None
+    o.zoom_to(.Some(1))
+    assert o.zoom is .None && o.at == 1
+}

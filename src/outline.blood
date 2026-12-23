@@ -251,11 +251,15 @@ pub fn Outline.zoom_out(mut o: Outline) {
     o.go_end(p)
 }
 
-/// Zooms to a row by id, or all the way out.
+/// Zooms to a row by id, or all the way out. That's also what happens if the row is gone or can't
+/// have anything inside it.
 pub fn Outline.zoom_to(mut o: Outline, id: Option<u64>) {
     let here = o.page() ?? o.at
-    o.zoom = id
-    if id is .Some(want) && o.find(want) is .Some(i) { o.go_end(i) } else { o.reveal(here); o.go_end(here) }
+    let goal: Option<u64> = if id is .Some(want) { o.find(want) } else { .None }
+    o.zoom = if goal is .Some(i) && !o.rows[i].plain() { id } else { .None }
+    let to = goal ?? here
+    if o.zoom is .None { o.reveal(to) }
+    o.go_end(to)
 }
 
 // Undo
