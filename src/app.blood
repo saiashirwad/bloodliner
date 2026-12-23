@@ -262,7 +262,7 @@ fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
 fn App.take(mut a: App, text: str) needs { World } {
     let note = read_note(text)
     a.format = move note.format
-    a.outline.replace(move note.rows)
+    a.outline.replace(if note.rows.len() > 0 { move note.rows } else { [Row { id: 0 }] })
     a.saved = a.outline.rev
     let name = a.name.clone()
     a.library.note_seen(name, text)

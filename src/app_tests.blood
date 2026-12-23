@@ -332,6 +332,22 @@ test "a copy or a new name never lands on a note another app only just made" {
     }
 }
 
+test "a note that another app empties is empty here too" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- b\n")?
+        let b = Bench.open("Plan")?
+        put("Plan", "")?
+        b.wait(2500)
+        assert b.here() == "" && b.stage.app.outline.rows.len() == 1
+        b.say("c")
+        b.wait(400)
+        assert says("Plan") == "- c\n"
+        b.run(.Undo)
+        b.run(.Undo)
+        assert b.rows() == "- a\n- b\n"
+    }
+}
+
 test "the page scrolls back when what's below goes away" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?
