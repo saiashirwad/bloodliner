@@ -108,3 +108,12 @@ test "text that looks like a fold line is still text" {
     o.delete()
     assert Outline.from_markdown(o.markdown()).rows.len() == 2
 }
+
+test "plain text stays inside the row it's in when that row's list barely starts further in" {
+    let note = read_note("1. a\n  - b\n  - c\n")
+    note.rows.push(Row { id: 3, depth: 1, mark: .Plain, text: "words" })
+    note.rows.push(Row { id: 4, depth: 1, mark: .Plain, text: "" })
+    note.rows.push(Row { id: 5, depth: 0, text: "end" })
+    let back = read_note(write_note(note.rows, note.format)).rows
+    assert back.len() == 6 && back[3].depth == 1 && back[3].text == "words" && back[4].depth == 1
+}

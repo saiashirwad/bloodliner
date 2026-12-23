@@ -63,7 +63,7 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
             let next: u64 = if i + 1 < rows.len() { rows[i + 1].depth } else { 0 }
             if r.raw is .Some(raw) && raw.trim().len() == 0 && std.num.max(inside(open, columns(without_return(raw))), next) == r.depth { out.push(raw) }
             else {
-                if r.depth > next { let up = open[r.depth - 1]; out.push(up.space); for _ in 0..up.width { out.push(" ") } }
+                if r.depth > next { out.push(within(open, r.depth)) }
                 if f.returns { out.push("\r") }
             }
             out.push("\n")
@@ -151,17 +151,22 @@ fn new_line(r: Row, n: u64, open: Vec<Open>, f: Format) -> str {
         let line = "${read_line(without_return(raw), open).space}$body"
         if read_line(line, open).says(r, n) { return line }
     }
-    let space: str = ""
-    if !r.plain() && r.depth < open.len() { space.push(open[r.depth].space) }
-    else if r.depth > 0 {
-        let up = open[r.depth - 1]
-        space.push(up.space)
-        // Inside "1. " other apps want at least three spaces.
-        if !r.plain() && columns(f.indent) >= up.width { space.push(f.indent) } else { for _ in 0..up.width { space.push(" ") } }
-    }
+    let space = within(open, r.depth)
+    if !r.plain() && r.depth < open.len() { space = open[r.depth].space.clone() }
+    // Inside "1. " other apps want at least three spaces.
+    else if !r.plain() && r.depth > 0 && columns(f.indent) >= open[r.depth - 1].width { space = "${open[r.depth - 1].space}${f.indent}" }
     let line = "$space$body"
     // Spaces at the start of plain text could put it inside something else, and then they have to go.
     if r.plain() && !read_line(line, open).says(r, n) { "$space${body.trim_start()}" } else { line }
+}
+
+/// The spaces that put plain text at `depth`: as far in as the text of the row it's inside, but no
+/// further than the rows already in there, or it would be inside one of those.
+fn within(open: Vec<Open>, depth: u64) -> str {
+    if depth == 0 { return "" }
+    let up = open[depth - 1]
+    let width = if depth < open.len() { std.num.min(up.width, open[depth].column - up.column) } else { up.width }
+    "${up.space}${std.text.repeat(" ", width)}"
 }
 
 fn after(column: u64, b: u8) -> u64 { if b == '\t' { (column / 4 + 1) * 4 } else { column + 1 } }
