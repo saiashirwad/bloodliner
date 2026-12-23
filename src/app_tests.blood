@@ -1050,6 +1050,22 @@ test "what couldn't be saved is still there after leaving the note, and is saved
     }
 }
 
+test "a note that can't be saved can't be deleted either, because it wouldn't be in the Trash" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work/Plan", "- a\n")?
+        put("Ideas", "- b\n")?
+        let b = Bench.open("Work/Plan")?
+        trouble(true)?
+        b.say(" kept")
+        b.wait(2500)
+        b.run(.Delete)
+        assert b.stage.app.name == "Work/Plan" && b.here() == "a kept" && b.stage.app.problem.len() > 0
+        trouble(false)?
+        b.run(.Delete)
+        assert b.stage.app.name == "Ideas" && std.sys.Fs.read_text("/trash/2")? == "- a kept\n"
+    }
+}
+
 test "a folder that goes away for a while, as on a drive, comes back without a copy" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Work/Plan", "- a\n")?

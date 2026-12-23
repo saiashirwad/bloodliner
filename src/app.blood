@@ -381,6 +381,12 @@ fn forget(mut names: Vec<str>, name: str, folder: bool) { names.retain { n => n 
 
 fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
     a.save()
+    a.save_shelf()
+    // What isn't in a file can't go in the Trash, and then there'd be no way back.
+    let stuck: Vec<str> = []
+    if a.outline.rev != a.saved { stuck.push(a.name.clone()) }
+    for s in a.shelf { if s.unsaved() { stuck.push(s.name.clone()) } }
+    for n in stuck { if n == name && !folder || folder && is_in(n, name) { return } }
     if a.library.find(name) is .Some(_) || folder {
         try { a.library.delete(name, folder)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't delete “${title_of(name)}”: $kind"; return } }
     }
