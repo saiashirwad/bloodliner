@@ -27,6 +27,8 @@ struct Bench {
     later: Vec<Due> = []
     now: u64 = 1_000_000_000
     clip: str = ""
+    /// Whether the mouse button is down. It can't go down twice without coming up in between.
+    held: bool = false
 }
 
 fn paint_stage(d: Stage, mut v: ui.View<Msg>) { draw(d.app, mut v) }
@@ -45,7 +47,16 @@ fn Bench.open(name: str) -> Bench needs { World } fails { std.sys.IoError } {
 fn Bench.step(mut b: Bench) { b.scene.invalidate(); let _ = b.scene.step_with(b.stage, mut b.shell, ui.OutlineText {}, paint_stage) }
 
 /// Something the kit sends, such as a key.
-fn Bench.send(mut b: Bench, ev: ui.Input) needs { World } { b.scene.input_with(mut b.stage, ev, paint_stage, queue); b.settle() }
+fn Bench.send(mut b: Bench, ev: ui.Input) needs { World } {
+    if ev is .Down { x, y } {
+        // It has to get there first, too.
+        b.send(if b.held { .Up { x, y } } else { .Move { x, y } })
+        b.held = true
+    }
+    if ev is .Up | .Cancel { b.held = false }
+    b.scene.input_with(mut b.stage, ev, paint_stage, queue)
+    b.settle()
+}
 
 /// Something the app gets told directly.
 fn Bench.give(mut b: Bench, move msg: Msg) needs { World } { b.stage.inbox.push(move msg); b.settle() }
@@ -185,7 +196,8 @@ fn Bench.wrong(b: Bench, typed: bool) -> str {
     if !o.selecting() && a.field.selection.caret != o.caret { return "the carets agree: ${a.field.selection.caret} / ${o.caret}" }
     // The sidebar's menu has the keyboard while it's open.
     if a.palette is .None && a.sidebar.menu is .None && b.scene.focused() != field_id() { return "the keyboard is in the page" }
-    if a.palette is .Some(_) && b.scene.focused() != palette_box(box_scope()) { return "the keyboard is in the palette" }
+    // Pressing one of its rows can hold it until the button comes up.
+    if a.palette is .Some(_) && !b.held && b.scene.focused() != palette_box(box_scope()) { return "the keyboard is in the palette" }
     let again = a.clone()
     again.lay_out()
     if again.page.rows.len() != a.page.rows.len() || again.page.height != a.page.height || again.page.count != a.page.count { return "the page is up to date" }
@@ -203,6 +215,193 @@ fn Bench.wrong(b: Bench, typed: bool) -> str {
     if listed != 1 { return "the open note is in the sidebar once, not $listed times: ${a.name}" }
     ""
 }
+
+/// Words nobody else writes, to follow what happens to them.
+struct Words { made: u64 = 0, gone: Vec<str> = [], alive: Vec<str> = [] }
+
+fn Words.new(mut w: Words, who: str) -> str { w.made += 1; "$who${w.made}z" }
+
+/// Someone who had `before` in front of them made it into `after`, so what they left out may go.
+fn Words.changed(mut w: Words, before: str, after: str) {
+    let kept: Vec<str> = []
+    for word in w.alive { if before.contains(word) && !after.contains(word) { w.gone.push(word.clone()) } else { kept.push(word.clone()) } }
+    w.alive = move kept
+}
+
+fn Bench.on_screen(b: Bench) -> str {
+    let out = b.stage.app.field.value.clone()
+    for r in b.stage.app.outline.rows { out.push("\n"); out.push(r.text) }
+    out
+}
+
+/// A word that isn't on screen, in a note or in the Trash, though nobody took it out.
+fn Bench.lost(b: Bench, w: Words) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<(str, str)> = []
+    all_files("", mut files)?
+    let all = b.on_screen()
+    for f in files { all.push("\n"); all.push(f.1) }
+    for word in w.alive { if !all.contains(word) { return "nothing is lost: $word, while ${b.stage.app.name} is open" } }
+    ""
+}
+
+const SOME_NAMES: [str; 7] = ["Plan", "Ideas", "Work/Plan", "Work/Old/Ideas", "Café", "Ideas (my copy)", "Plan (my copy)"]
+const SOME_FOLDERS: [str; 3] = ["Work", "Work/Old", "Home"]
+const SOME_TEXT: [str; 24] = [
+    " ", "a", "é", "👩‍👩‍👧 ", "日本語", "[[", "[[Plan]]", "[[Plan|the plan]] ", "]]", "#tag ", "![](", "![](a.png)", "- ", "1. ", "[] ", "**", "`", "```", "---", "> "
+    "# ", "https://a.b/c ", "e\u{301}", "a rather long bit of text that goes on for long enough to need a second line in most windows, and then some "
+]
+
+fn pick_of(mut random: std.Tape, list: [str]) -> str { list[random.pick(list.len)].clone() }
+
+fn some_mods(mut random: std.Tape) -> ui.Mods {
+    if random.pick(2) == 0 { return ui.Mods {} }
+    ui.Mods { cmd: random.pick(2) == 0, shift: random.pick(2) == 0, opt: random.pick(3) == 0, ctrl: random.pick(6) == 0 }
+}
+
+fn some_key(mut random: std.Tape) -> ui.KeyIn {
+    let keys: [ui.KeyIn; 18] = [.Enter, .Enter, .Tab, .Escape, .Backspace, .Backspace, .Delete, .Home, .End, .PageUp, .PageDown, .Left, .Right, .Up, .Down, .Up, .Down, .Space]
+    keys[random.pick(18)]
+}
+
+/// Another app makes, changes, renames or removes a note.
+fn other_app(mut w: Words, mut random: std.Tape) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<(str, str)> = []
+    all_files(HOME, mut files)?
+    files.retain { f => f.0.ends_with(".md") }
+    if files.len() == 0 || random.pick(4) == 0 {
+        let name = pick_of(mut random, SOME_NAMES)
+        if std.sys.Fs.exists("$HOME/$name.md")? { return }
+        let word = w.new("t")
+        put(name, "- $word\n- [[Plan]] and [[Ideas#$word]]\n\t- more\n")?
+        w.alive.push(word)
+        return
+    }
+    let (path, text) = files[random.pick(files.len())].clone()
+    match random.pick(8) {
+        0 => { w.changed(text, ""); std.sys.Fs.remove(path)? }
+        1 => {
+            let to = "$HOME/${pick_of(mut random, SOME_NAMES)}.md"
+            if std.sys.Fs.exists(to)? { return }
+            std.sys.Fs.make_dir_all(folder_of(to).to_owned())?
+            std.sys.Fs.rename(path, to)?
+        }
+        2 => { w.changed(text, ""); std.sys.Fs.write(path, std.bytes.of_str(""))? }
+        _ => {
+            // It leaves a line out now and then.
+            let word = w.new("t")
+            let new = ""
+            for line in split_lines(text) { if random.pick(6) > 0 { new.push(line); new.push("\n") } }
+            new.push(if random.pick(2) == 0 { "- $word\r\n" } else { "$word [[Plan]]\n" })
+            w.changed(text, new)
+            w.alive.push(word)
+            std.sys.Fs.write(path, std.bytes.of_str(new))?
+        }
+    }
+}
+
+/// One thing someone could do, in words for when it goes wrong, and whether it was with the keyboard.
+fn Bench.anything(mut b: Bench, mut w: Words, mut random: std.Tape) -> (str, bool) needs { World } fails { std.sys.IoError } {
+    let a = b.stage.app
+    let (x, y) = (random.pick(a.w.to_u64()).to_f32(), random.pick(a.h.to_u64()).to_f32())
+    match random.pick(24) {
+        0 | 1 | 2 | 3 | 4 => { let (key, mods) = (some_key(mut random), some_mods(mut random)); b.key(key, mods); ("key $key $mods", true) }
+        5 | 6 => {
+            let letters = "acxvvzzzkpndr[]\\o.,bie870shm"
+            let ch = letters.byte(random.pick(letters.len())).to_u32()
+            let mods = ui.Mods { cmd: random.pick(8) > 0, shift: random.pick(3) == 0, ctrl: random.pick(8) == 0 }
+            b.key(.Char { ch }, mods)
+            ("letter ${std.text.from_scalar(ch)} $mods", true)
+        }
+        7 | 8 | 9 | 10 => {
+            let open = b.stage.app.palette is .Some(_)
+            let ready = !open && b.stage.app.sidebar.menu is .None && !b.stage.app.outline.selecting()
+            let word = w.new("p")
+            let text = if open { pick_of(mut random, SOME_NAMES) } else { "$word${pick_of(mut random, SOME_TEXT)}" }
+            b.send(.Commit { text: text.clone() })
+            if ready { if !b.on_screen().contains(word) { return ("WRONG typing $text shows", true) }; w.alive.push(word) }
+            ("type $text", true)
+        }
+        11 => { let text = pick_of(mut random, SOME_TEXT); b.send(.Commit { text: text.clone() }); ("type $text", true) }
+        12 => {
+            let text = ["´", "に", "にほん", ""][random.pick(4)].clone()
+            let end = text.len().to_u32()
+            b.send(.Preedit { text: text.clone(), cursor_start: end, cursor_end: end })
+            if random.pick(2) == 0 { b.send(.Commit { text: "日本", composed: true }) }
+            ("compose $text", true)
+        }
+        13 => { b.click(x, y); ("click $x $y", false) }
+        14 => {
+            let mods = ui.Mods { shift: random.pick(2) == 0, cmd: random.pick(3) == 0 }
+            if b.stage.app.palette is .Some(_) { return ("nothing", false) }
+            b.give(.Down { x, y, mods, ns: b.now })
+            b.give(.Up)
+            ("click $mods $x $y", false)
+        }
+        15 => {
+            let to = (random.pick(a.w.to_u64()).to_f32(), random.pick(a.h.to_u64()).to_f32())
+            b.drag((x, y), to)
+            ("drag $x $y to ${to.0} ${to.1}", false)
+        }
+        16 => {
+            // Down, up or moving on their own, so that anything can happen while the mouse is held.
+            match random.pick(5) { 0 | 1 => b.send(.Down { x, y }), 2 => b.send(.Move { x, y }), 3 => b.send(.Cancel), _ => b.send(.Up { x, y }) }
+            ("mouse $x $y", false)
+        }
+        17 => { let dy = random.pick(900).to_f32() - 450.0; b.send(.Wheel { x, y, dy }); ("wheel $dy", false) }
+        18 => {
+            let word = w.new("p")
+            let ready = b.stage.app.palette is .None
+            let text = ["$word\n", "$word", "- $word\n  - [ ] b\n- c\n", "$word\r\n\r\nb", "https://a.b/$word", "  \n", "$word\ra\tb"][random.pick(7)].clone()
+            if !ready { return ("nothing", false) }
+            b.give(.Paste { text: text.clone() })
+            if text.contains(word) { if !b.on_screen().contains(word) { return ("WRONG pasting $text shows", true) }; w.alive.push(word) }
+            ("paste $text", true)
+        }
+        19 => {
+            if b.stage.app.palette is .Some(_) { return ("nothing", false) }
+            if random.pick(2) == 0 { b.give(.PastePicture { png: [1, 2, 3] }) } else { b.give(.PasteFiles { paths: ["/else/cat (1).png", "/else/a [b].pdf"] }) }
+            ("paste a picture", true)
+        }
+        20 => { let c = COMMANDS[random.pick(COMMANDS.len)].0; b.run(c); ("command $c", true) }
+        21 => {
+            let (w1, h1) = (520.0 + random.pick(800).to_f32(), 360.0 + random.pick(600).to_f32())
+            b.scene.input_with(mut b.stage, .Resize { width: w1, height: h1 }, paint_stage, queue)
+            b.give(.Resize { w: w1, h: h1 })
+            ("resize $w1 $h1", false)
+        }
+        22 => { other_app(mut w, mut random)?; ("another app", false) }
+        _ => { let ms = random.pick(2500); b.wait(ms); ("wait $ms", false) }
+    }
+}
+
+test "whatever anyone does, everything stays in step and nothing they wrote is lost" (seed: u64) {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        let random = std.tape.fresh(seed)
+        std.sys.Fs.make_dir_all("/else")?
+        std.sys.Fs.write("/else/cat (1).png", [1, 2, 3])?
+        for f in SOME_FOLDERS { std.sys.Fs.make_dir_all("$HOME/$f")? }
+        let w = Words {}
+        for _ in 0..4u64 { other_app(mut w, mut random)? }
+        let b = Bench.open("Plan")?
+        let story = "seed $seed"
+        for _ in 0..60u64 {
+            let (before, name, place) = (b.on_screen(), b.stage.app.name.clone(), b.place())
+            let (what, typed) = b.anything(mut w, mut random)?
+            // Going to another note removes nothing. Anything else that goes was on screen, and
+            // whoever did it could see it.
+            if b.stage.app.name == name && !(what.starts_with("wait") || what.starts_with("another")) { w.changed(before, b.on_screen()) }
+            story.push("\n  $what")
+            let wrong = if what.starts_with("WRONG") { what.clone() } else { b.wrong(typed && b.place() != place) }
+            if wrong.len() == 0 { wrong = b.lost(w)? }
+            if wrong.len() > 0 { let _ = dbg("$story\nbroke: $wrong"); assert false }
+        }
+        b.wait(5000)
+        let wrong = b.lost(w)?
+        if wrong.len() > 0 { let _ = dbg("$story\nbroke: $wrong"); assert false }
+    }
+}
+
+// What people do
 
 // Things that went wrong once
 
