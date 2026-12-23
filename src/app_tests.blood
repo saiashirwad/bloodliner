@@ -460,6 +460,24 @@ test "pasting an address over selected words, and words with spaces around them"
     }
 }
 
+test "two apps changing the same note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- abc\n- d\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left)
+        // Only the other one changed it. The caret stays where it was.
+        put("Plan", "- abc\n- d\n- e\n")?
+        b.wait(2500)
+        b.say("-")
+        assert b.rows() == "- ab-c\n- d\n- e\n"
+        // Both did.
+        put("Plan", "- theirs\n")?
+        b.wait(400)
+        assert b.rows() == "- theirs\n" && says("Plan") == "- theirs\n" && says("Plan (my copy)") == "- ab-c\n- d\n- e\n"
+        assert b.stage.app.problem.len() > 0
+    }
+}
+
 test "dragging past the ends of the text selects all the way" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- one two three\n")?

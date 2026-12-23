@@ -276,14 +276,33 @@ fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
 
 /// Shows a newer version of the open note. Undo brings the old one back.
 fn App.take(mut a: App, text: str) needs { World } {
+    let (seen, scroll) = (a.sees_caret(), a.scroll)
+    let (at, caret, says) = (a.outline.at, a.outline.caret, a.row().text.clone())
+    let page: Option<(u64, str)> = if a.outline.page() is .Some(p) { .Some((p, a.outline.rows[p].text.clone())) } else { .None }
     let note = read_note(text)
     a.format = move note.format
     a.outline.replace(if note.rows.len() > 0 { move note.rows } else { [Row { id: 0 }] })
     a.saved = a.outline.rev
+    if page is .Some((p, title)) && a.outline.same_row(title, p) is .Some(i) && !a.outline.rows[i].plain() { a.outline.zoom = .Some(a.outline.rows[i].id) }
+    if a.outline.same_row(says, at) is .Some(i) { a.outline.show(i); a.outline.go(i, caret) }
     let name = a.name.clone()
     a.library.note_seen(name, text)
     a.let_go()
     a.sync()
+    // Someone who has scrolled away to read stays where they are.
+    if !seen { a.scroll = scroll; a.scroll_by(0.0) }
+}
+
+/// The row that says this, nearest to where it was. Rows from a file have no other way to be told
+/// apart.
+fn Outline.same_row(o: Outline, text: str, was: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    let far = o.rows.len() + was
+    for i in 0..o.rows.len() {
+        let off = if i > was { i - was } else { was - i }
+        if o.rows[i].text == text && off < far { best = .Some(i); far = off }
+    }
+    best
 }
 
 /// Gives a note or folder a new name or place, and fixes the links to it.
