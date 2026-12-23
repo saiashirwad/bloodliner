@@ -1,7 +1,7 @@
 /// The Mac app: the window, the clipboard, and where your notes are.
 namespace bloodliner
 
-pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host, Trash.Mac, ui.desktop.DesktopSys, ui.desktop.Host.Live, PictureReader } { run() } }
+pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host, MacFs, FileSaver, Trash.Mac, ui.desktop.DesktopSys, ui.desktop.Host.Live, PictureReader } { run() } }
 
 /// Where the app keeps the little it has to remember: which folder, and which note was open.
 fn memory_file() -> str needs { std.sys.Env } { "${home()}/Library/Application Support/Bloodliner/last" }

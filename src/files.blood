@@ -1,0 +1,27 @@
+/// What macOS has to do for us with files: saving one so that it stays the same file.
+///
+/// `provide` puts `MacFs` on top of the ordinary disk. Then every `std.sys.Fs.write` keeps the file's
+/// tags, comments, dates and permissions, and nothing that saves has to know. Tests leave it out and
+/// use `std.sys.MemFs`, or put it on top of the real disk like the app does.
+namespace bloodliner
+
+/// `native/files.m`.
+pub shareable extern service FileSaver { fn save(path: [u8], bytes: [u8]) -> i32 = "bloodliner_file_save" }
+
+/// The disk, except that writing to a file changes only its text. Whatever goes wrong, even the
+/// power, the file has either the old text or the new.
+///
+/// A link stays a link, and the file it leads to gets the text. A file we may not write to stays as it
+/// is, and that's `Denied`. If a file has two names on the disk, a hard link, only the one we write to
+/// gets the new text. Both could only change by writing over the old text, and then a crash could
+/// leave half of it.
+pub layer MacFs: std.sys.Fs needs { std.sys.Fs, FileSaver } {
+    fn write(path: str, bytes: Vec<u8>) fails { std.sys.IoError } {
+        let real = std.bytes.of_str(std.sys.Fs.resolve(path)?)
+        let wrong = FileSaver.save(real.view_of(), bytes.view_of())
+        // A disk nobody can write to is no different from a file you can't write to.
+        if wrong == std.os.EROFS { fail std.sys.io(.Denied, path) }
+        if wrong != 0 { fail std.sys.io_of(wrong, path) }
+    }
+    ..
+}

@@ -329,8 +329,8 @@ fn stamp_of(file: str) -> Stamp needs { std.sys.Fs } fails { std.sys.IoError } {
     Stamp { changed: about.modified.ns, size: about.len }
 }
 
-/// The old file stays whole until the new one is on the disk for good, and who may read it stays
-/// the same.
+/// The old file stays whole until the new one is complete. In the app this is `MacFs`, which also keeps
+/// the file's tags, dates and permissions.
 fn write_file(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.write(file, std.bytes.of_str(text))?
 }

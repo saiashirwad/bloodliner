@@ -1,0 +1,113 @@
+namespace bloodliner
+
+/// Runs a line of shell in a folder, and answers what it said.
+fn sh(folder: str, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-ec", line.clone()]
+    command.cwd = folder.clone()
+    std.sys.Process.run(command)?.stdout
+}
+
+fn save(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(file, std.bytes.of_str(text))? }
+
+/// Why it couldn't be saved, or nothing.
+fn trouble(file: str) -> Option<std.sys.IoError> needs { std.sys.Fs } {
+    try { save(file, "new")?; .None } catch { std.sys.IoError { kind, path } => .Some(std.sys.IoError { kind, path: path.clone() }) }
+}
+
+/// Everything about a file but its text and when that changed.
+const ABOUT: str = "stat -f '%Sp %Sf %B' a.md; ls -le a.md | tail -n +2; xattr -lx a.md"
+
+test "saving changes the text of a file and nothing else about it" (seed: u64) {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let random = std.tape.fresh(seed)
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let here = dir.path()
+        let file = dir.join("a.md")?
+        // An old change date takes the date it was made along.
+        let _ = sh(here, "echo old > a.md; touch -t 202001020304 a.md")?
+        for (key, line) in [
+            (0u64, "xattr -wx com.apple.metadata:_kMDItemUserTags 62706c697374 a.md"), (1, "xattr -w com.apple.metadata:kMDItemFinderComment 'Ask Priya' a.md")
+            (2, "xattr -w com.example.mine 1 a.md"), (3, "chmod 600 a.md"), (4, "chmod 755 a.md"), (5, "chmod +a 'everyone allow read' a.md"), (6, "chflags hidden a.md")
+        ] { if key == seed || random.pick(2) == 0 { let _ = sh(here, line)? } }
+        let before = sh(here, ABOUT)?
+        for _ in 0..1 + random.pick(4) {
+            let text = std.text.repeat("- é\n", random.pick(3) * random.pick(40000))
+            save(file, text)?
+            assert std.sys.Fs.read_text(file)? == text
+            assert sh(here, ABOUT)? == before
+            assert std.sys.Clock.wall().ns - std.sys.Fs.stat(file)?.modified.ns < 60_000_000_000
+        }
+        assert sh(here, "ls -A")? == "a.md\n"
+    }
+}
+
+test "a file that can't be written to stays as it is" {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let here = dir.path()
+        for lock in ["chmod 444 a.md", "chflags uchg a.md", "chmod +a 'everyone deny write' a.md", "chmod 555 ."] {
+            let _ = sh(here, "echo old > a.md; $lock")?
+            let before = sh(here, "$ABOUT; stat -f %m a.md")?
+            assert trouble(dir.join("a.md")?) == .Some(std.sys.io(.Denied, dir.join("a.md")?))
+            assert sh(here, "$ABOUT; stat -f %m a.md")? == before
+            assert sh(here, "cat a.md; ls -A")? == "old\na.md\n"
+            let _ = sh(here, "chmod 755 .; chflags nouchg a.md; chmod -N a.md; rm -f a.md")?
+        }
+        let _ = sh(here, "mkdir folder; mkfifo pipe")?
+        assert trouble(dir.join("folder")?) == .Some(std.sys.io(.IsDir, dir.join("folder")?))
+        assert trouble(dir.join("pipe")?) == .Some(std.sys.io(.Invalid, dir.join("pipe")?))
+        assert trouble(dir.join("gone/a.md")?) == .Some(std.sys.io(.NotFound, dir.join("gone/a.md")?))
+        assert sh(here, "ls -A")? == "folder\npipe\n"
+    }
+}
+
+test "saving through a link changes the file it leads to" {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let here = dir.path()
+        let _ = sh(here, "mkdir far; echo old > far/a.md; xattr -w mine 1 far/a.md; ln -s far/a.md one.md; ln -s one.md two.md; ln -s far/new.md empty.md; ln -s far near")?
+        for name in ["one.md", "two.md", "empty.md", "near/a.md"] {
+            save(dir.join(name)?, name)?
+            assert std.sys.Fs.read_text(dir.join(name)?)? == name
+        }
+        assert sh(here, "readlink one.md two.md empty.md near; ls -A . far; xattr far/a.md | grep mine; cat far/a.md")?
+            == "far/a.md\none.md\nfar/new.md\nfar\n.:\nempty.md\nfar\nnear\none.md\ntwo.md\n\nfar:\na.md\nnew.md\nmine\nnear/a.md"
+    }
+}
+
+test "whoever has the file open keeps reading the old text, and so does its other name" {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let file = dir.join("a.md")?
+        save(file, "old")?
+        let _ = sh(dir.path(), "ln a.md b.md")?
+        let reader = std.sys.Fs.open(file, .Read)?
+        defer std.sys.Fs.close_quiet(move reader)
+        save(file, "something new")?
+        let bytes = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_some(reader, mut bytes)?
+        assert bytes.view_of() == std.bytes.of_str("old").view_of()
+        assert std.sys.Fs.read_text(dir.join("b.md")?)? == "old"
+        assert std.sys.Fs.read_text(file)? == "something new"
+    }
+}
+
+test "a new file can have any name a file can have" {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        for name in ["Café ☕.md", "50% \"off\" $5 \\ 'x'.md", " .md", "${std.text.repeat("a", 252)}.md"] {
+            save(dir.join(name)?, "- a\n")?
+            assert std.sys.Fs.read_text(dir.join(name)?)? == "- a\n"
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == 4
+        // Others may read a new note if they may read other new files.
+        assert sh(dir.path(), "touch b; stat -f %Sp b")? == sh(dir.path(), "stat -f %Sp ' .md'")?
+        assert trouble("") is .Some(_)
+    }
+}
