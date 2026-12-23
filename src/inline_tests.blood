@@ -116,3 +116,11 @@ test "headings, quotes and rules are told apart" {
     // While you're on it, it's three dashes.
     assert !read_inline("---", .Some(Near { from: 3, to: 3 })).rule
 }
+
+test "a link's range covers all of it, and none of the sentence" {
+    for (thing, after) in [("[[Note]]", " x"), ("[[Note|a]]", "."), ("[a](b.md)", ")"), ("https://a.bc/d", "~~ x"), ("https://a.bc/d", "== x"), ("https://a.bc/d", ".\""), ("#tag", ".")] {
+        let text = "x $thing$after"
+        let found = read_inline(text, .None).links
+        assert found.len() == 1 && text[found[0].from..found[0].to] == thing
+    }
+}

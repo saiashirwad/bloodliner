@@ -151,3 +151,40 @@ test "undo goes back 200 steps" {
     for _ in 0..300u64 { o.undo() }
     assert o.rows[0].text == "49"
 }
+
+test "Enter leaves the caret at the start of the text it moved" {
+    let o = Outline.from_markdown("- abcd\n  - e\n- f\n")
+    o.go(0, 2)
+    o.split()
+    assert o.at == 1 && o.caret == 0
+    o.go(2, 1)
+    o.split()
+    assert o.at == 3 && o.caret == 0
+}
+
+test "select all takes the whole page, but not its heading" {
+    let o = Outline.from_markdown("- a\n  - b\n  - c\n    - d\n- e\n")
+    o.select_all()
+    assert o.chosen() == (0, 5) && o.at == 4
+    o.go(0, 0)
+    o.zoom_in()
+    o.select_all()
+    assert o.chosen() == (1, 4) && o.at == 3
+}
+
+test "only rows with something inside them fold" {
+    let o = Outline.from_markdown("- a\n  - b\n")
+    o.toggle_fold(1)
+    assert !o.rows[1].folded && o.rev == 0
+    o.toggle_fold(0)
+    assert o.rows[0].folded && o.rev == 1
+}
+
+test "typing after selecting rows is a new undo step" {
+    let o = Outline.from_markdown("- a\n")
+    o.type_text("ab", 2, false)
+    o.select(0, 0)
+    o.type_text("abc", 3, false)
+    o.undo()
+    assert o.rows[0].text == "ab"
+}

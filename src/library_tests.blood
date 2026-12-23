@@ -280,3 +280,28 @@ test "search gives the lines, bare, up to a limit" {
     assert ["${p.name}${p.line} ${p.text}" for p in l.search("plan", 9)] == ["A0 Plan", "A1 plan b", "A2 PLANNING", "B0 the plan"]
     assert l.search("plan", 2).len() == 2 && l.search("  ", 9).len() == 0 && l.search("plan c", 9).len() == 0
 }
+
+test "renaming a folder leaves the others alone" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        let l = Library { root: "/n" }
+        for name in ["Work/A", "Work/Old/B", "Workshop/C", "Home/D"] { l.save(name, "")? }
+        l.rename("Work", "Job", true)?
+        assert l.folders == ["Home", "Job", "Job/Old", "Workshop"]
+        assert [e.name.clone() for e in l.notes] == ["Home/D", "Job/A", "Job/Old/B", "Workshop/C"]
+        assert !l.scan()?
+        assert (try l.rename("Job", "Home", true)) is .Err(_)
+    }
+}
+
+test "only Markdown files are notes, and notes don't fold" {
+    provide { std.sys.MemFs } {
+        for f in ["/n/Folder.md/A.md", "/n/B.markdown", "/n/longer.txt", "/n/C.md", "/n/node_modules/D.md", "/n/.md"] {
+            std.sys.Fs.make_dir_all(folder_of(f).to_owned())?
+            write_file(f, "")?
+        }
+        let l = Library { root: "/n" }
+        let _ = l.scan()?
+        assert [e.name.clone() for e in l.notes] == ["C", "Folder.md/A"]
+        assert ["${i.name} ${i.depth} ${i.folder} ${i.folded}" for i in l.tree([], "")] == ["Folder.md 0 true false", "Folder.md/A 1 false false", "C 0 false false"]
+    }
+}
