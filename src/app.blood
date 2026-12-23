@@ -67,6 +67,8 @@ pub struct App {
     name: str = ""
     outline: Outline = Outline {}
     format: Format = Format {}
+    /// What its file last said, once the file is gone or out of reach. It may come back.
+    missing: str = ""
     /// The edit that was last saved, and how many saves are waiting for a pause in typing.
     saved: u64 = 0
     waiting: u64 = 0
@@ -172,6 +174,7 @@ fn App.show(mut a: App, name: str) needs { World } {
         a.shelf.push(Shelved { name: move me, text: move text, outline: move outline, format: move format, scroll: a.scroll, saved: a.saved })
     }
     a.name = name.clone()
+    a.missing = ""
     a.scroll = 0.0
     // It may have come from another app since the last look.
     if a.library.find(name) is .None && a.library.read(name) is .Says { text } { a.library.note_seen(name, text) }
@@ -183,7 +186,7 @@ fn App.show(mut a: App, name: str) needs { World } {
         a.format = move s.format
         a.saved = s.saved
         // The next save compares with what this was written over.
-        if s.text != text { let was = s.text.clone(); a.library.note_seen(name, was) }
+        if a.library.find(name) is .None { a.missing = s.text.clone() } else if s.text != text { let was = s.text.clone(); a.library.note_seen(name, was) }
     } else {
         let note = read_note(text)
         a.outline = Outline.from_rows(move note.rows)
@@ -205,7 +208,7 @@ fn App.show(mut a: App, name: str) needs { World } {
 }
 
 /// What the open note's file said when we last looked.
-fn App.seen(a: App) -> str { if a.library.find(a.name) is .Some(i) { a.library.notes[i].text.clone() } else { "" } }
+fn App.seen(a: App) -> str { if a.library.find(a.name) is .Some(i) { a.library.notes[i].text.clone() } else { a.missing.clone() } }
 
 /// Saves the open note if it changed, unless another app got there first.
 pub fn App.save(mut a: App) needs { World } {
@@ -243,6 +246,7 @@ pub fn App.look(mut a: App) needs { World } {
 /// Reads the folder again, all but the open note, and answers whether anything in it changed.
 fn App.scan(mut a: App) -> bool needs { World } {
     let mine = a.name.clone()
+    a.missing = a.seen()
     try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
 }
 
