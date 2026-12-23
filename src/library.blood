@@ -416,7 +416,7 @@ pub fn Library.scan(mut l: Library, mine: str = "") -> bool needs { std.sys.Fs }
             if l.find(name) is .Some(k) { notes.push(std.mem.replace(mut l.notes[k], Entry { name: "" })) }
             continue
         }
-        let stamp = try { stamp_of(file)? } catch { std.sys.IoError { .. } => continue }
+        let .Some(stamp) = stamp else { continue }
         if l.find(name) is .Some(k) && l.notes[k].name == name && l.notes[k].stamp == stamp {
             notes.push(std.mem.replace(mut l.notes[k], Entry { name: "" }))
             continue
@@ -608,6 +608,7 @@ fn Library.sort(mut l: Library) {
 fn in_order(a: str, b: str) -> Ordering { std.text.cmp(std.text.lower(a), std.text.lower(b)) }
 
 fn Library.index(mut l: Library) {
+    l.version += 1
     l.names.clear()
     l.titles.clear()
     for i in 0..l.notes.len() {
@@ -627,12 +628,14 @@ pub fn Library.put(mut l: Library, name: str, text: str, stamp: Stamp) {
 
 // The sidebar
 
+@derive(Eq)
 pub struct Item { name: str, depth: u64, folder: bool, folded: bool }
 
 /// Folders and notes in the order they're listed: folders first, then the alphabet. `current` is
-/// there even if it isn't a file yet. This runs for every frame, so it relies on `sort` having put
-/// both in order already.
+/// there even if it isn't a file yet. It relies on `sort` having put both in order already.
 pub fn Library.tree(l: Library, folded: Vec<str>, current: str) -> Vec<Item> {
+    let shut: Map<str, bool> = Map.new()
+    for f in folded { shut.insert(f.clone(), true) }
     let folders = l.folders.clone()
     let names: Vec<str> = [e.name.clone() for e in l.notes]
     if current.len() > 0 && l.find(current) is .None {
@@ -641,7 +644,7 @@ pub fn Library.tree(l: Library, folded: Vec<str>, current: str) -> Vec<Item> {
         while up.len() > 0 { if !folders.contains(up) { slot_in(mut folders, up) }; up = folder_of(up).to_owned() }
     }
     let inside: Map<str, Vec<Item>> = Map.new()
-    for name in move folders { inside.push_entry(folder_of(name).to_owned(), Item { folded: folded.contains(name), name, depth: 0, folder: true }) }
+    for name in move folders { inside.push_entry(folder_of(name).to_owned(), Item { folded: shut.contains_str(name), name, depth: 0, folder: true }) }
     for name in move names { inside.push_entry(folder_of(name).to_owned(), Item { name, depth: 0, folder: false, folded: false }) }
     let out: Vec<Item> = Vec.with_capacity(l.folders.len() + l.notes.len())
     list(mut inside, "", 0, mut out)

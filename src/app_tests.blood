@@ -140,8 +140,8 @@ fn Bench.at_bullet(b: Bench, i: u64) -> (f32, f32) {
 /// Where a note or folder is in the sidebar.
 fn Bench.at_side(b: Bench, name: str, folder: bool) -> (f32, f32) {
     let a = b.stage.app
-    let t = a.sidebar.tree(a.library, a.name, a.h)
-    let i = t.rows.find_index { r => r.name == name && r.folder == folder } ?? 99
+    let t = a.sidebar.tree(a.name, a.h)
+    let i = a.sidebar.rows.find_index { r => r.name == name && r.folder == folder } ?? 99
     (70.0, t.y_of(i) + ROW / 2.0)
 }
 
@@ -213,6 +213,10 @@ fn Bench.wrong(b: Bench, typed: bool) -> str {
         let q = again.page.rows[k]
         if p.i != q.i || p.y != q.y || p.h != q.h || p.left != q.left || p.flow.runs.len() != q.flow.runs.len() { return "the page is up to date, row $k" }
     }
+    let side = a.sidebar.clone()
+    side.made = Made {}
+    side.arrange(a.library, a.name)
+    if side.rows != a.sidebar.rows { return "the sidebar is up to date" }
     if a.mentions.len() != a.page.count { return "every link from another note is on the page" }
     if a.scroll < 0.0 || a.scroll > std.num.max(0.0, a.page.height - a.view_h()) { return "it's scrolled to somewhere on the page" }
     if a.page.find(o.at) is .None { return "the current row is on the page" }

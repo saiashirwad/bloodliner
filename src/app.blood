@@ -157,6 +157,16 @@ pub fn App.open_library(mut a: App, root: str, name: str) needs { World } fails 
     a.show(first)
 }
 
+/// With more folders than this, they start out folded.
+const MANY_FOLDERS: u64 = 60
+
+/// Folds these folders and no others, the way they were last time. The open note stays in view.
+pub fn App.fold_folders(mut a: App, names: Vec<str>) {
+    a.sidebar.folded = [n.clone() for n in names if a.library.folders.contains(n)]
+    a.sidebar.show(a.name)
+    a.sidebar.arrange(a.library, a.name)
+}
+
 /// Opens a note, new or not, and remembers where you were.
 pub fn App.open(mut a: App, name: str) needs { World } {
     let to = if a.library.find(name) is .Some(i) { a.library.notes[i].name.clone() } else { name.clone() }
@@ -234,6 +244,7 @@ fn App.show(mut a: App, name: str) needs { World } {
     a.measure_pictures()
     a.suggest = .None
     a.hold = .Nothing
+    a.sidebar.arrange(a.library, a.name)
     a.sync()
     a.lay_out()
 }
@@ -453,6 +464,7 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
 pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
     let was = a.problem.clone()
     a.take_turn(move msg, mut cmds)
+    a.sidebar.arrange(a.library, a.name)
     if a.problem.len() > 0 && a.problem != was { a.told += 1; cmds.after(std.time.millis(8000), .Hush { told: a.told }) }
 }
 

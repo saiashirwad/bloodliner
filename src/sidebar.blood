@@ -46,6 +46,9 @@ pub struct Sidebar {
     width: f32 = 240.0
     /// The folders that are folded, by name.
     folded: Vec<str> = []
+    /// The rows of the tree, and what they were made from. `arrange` keeps them up to date.
+    rows: Vec<Item> = []
+    made: Made = Made {}
     /// How far the tree is scrolled.
     top: f32 = 0.0
     /// Keep the open note in view until someone scrolls. Only drawing knows how tall the window is,
@@ -56,6 +59,9 @@ pub struct Sidebar {
     /// Goes up whenever a drag reaches another folder, so an older wait for one can be ignored.
     turn: u64 = 0
 }
+
+/// Which library it was and how often it had changed, what was folded, and which note was open.
+struct Made { root: str = "", version: u64 = 0, folded: Vec<str> = [], current: str = "" }
 
 /// Something on its way to another folder.
 pub struct Drag {
@@ -95,6 +101,14 @@ pub enum SidebarMsg {
     Choose { i: u64 }
     Close
     Resize { width: f32 }
+}
+
+/// Works out the rows again, if anything they depend on has changed. Call it after every message. With
+/// thousands of notes this takes a while, and one key can draw the sidebar three times.
+pub fn Sidebar.arrange(mut s: Sidebar, l: Library, current: str) {
+    if s.made.version == l.version && s.made.root == l.root && s.made.current == current && s.made.folded == s.folded { return }
+    s.rows = l.tree(s.folded, current)
+    s.made = Made { root: l.root.clone(), version: l.version, folded: s.folded.clone(), current: current.clone() }
 }
 
 /// Brings a note into view, and unfolds the folders it's in. Call it whenever another note opens.
@@ -171,19 +185,14 @@ fn may_land(name: str, folder: bool, into: str) -> bool {
 
 // Where things are
 
-/// The tree as it's scrolled right now.
-struct Tree {
-    rows: Vec<Item>
-    top: f32
-    /// How much of it shows.
-    tall: f32
-}
+/// How the tree is scrolled right now, and how much of it shows.
+@derive(Copy)
+struct Tree { top: f32, tall: f32 }
 
-fn Sidebar.tree(s: Sidebar, l: Library, current: str, window: f32) -> Tree {
-    let rows = l.tree(s.folded, current)
+fn Sidebar.tree(s: Sidebar, current: str, window: f32) -> Tree {
     let tall = std.num.max(window - ABOVE, 0.0)
-    let at: Option<u64> = if s.follow { rows.find_index { r => !r.folder && r.name == current } } else { .None }
-    Tree { top: scrolled(s.top, rows.len(), at, tall), rows: move rows, tall }
+    let at: Option<u64> = if s.follow { s.rows.find_index { r => !r.folder && r.name == current } } else { .None }
+    Tree { top: scrolled(s.top, s.rows.len(), at, tall), tall }
 }
 
 /// Where the tree is scrolled to: `top`, or as near to it as there are rows for and as it takes to
@@ -200,15 +209,15 @@ fn scrolled(top: f32, rows: u64, at: Option<u64>, tall: f32) -> f32 {
 }
 
 /// The folder a point is over once the tree is scrolled to `top`. The heading is the top, and a note isn't anywhere to put things.
-fn Tree.folder_at(t: Tree, top: f32, x: f32, y: f32, width: f32) -> Option<str> {
+fn Tree.folder_at(t: Tree, rows: Vec<Item>, top: f32, x: f32, y: f32, width: f32) -> Option<str> {
     if x < 0.0 || x >= width || y < ABOVE - ROW || y >= ABOVE + t.tall { return .None }
     if y < ABOVE { return .Some("") }
     let i = std.f32.floor((y - ABOVE + top) / ROW).to_u64()
-    if i < t.rows.len() && t.rows[i].folder { .Some(t.rows[i].name.clone()) } else { .None }
+    if i < rows.len() && rows[i].folder { .Some(rows[i].name.clone()) } else { .None }
 }
 
-fn Tree.landing(t: Tree, top: f32, name: str, folder: bool, x: f32, y: f32, width: f32) -> Option<str> {
-    let into = t.folder_at(top, x, y, width)?
+fn Tree.landing(t: Tree, rows: Vec<Item>, top: f32, name: str, folder: bool, x: f32, y: f32, width: f32) -> Option<str> {
+    let into = t.folder_at(rows, top, x, y, width)?
     if may_land(name, folder, into) { .Some(move into) } else { .None }
 }
 
@@ -218,7 +227,7 @@ fn Tree.y_of(t: Tree, i: u64) -> f32 { ABOVE + i.to_f32() * ROW - t.top }
 
 pub fn draw_sidebar(s: Sidebar, l: Library, current: str, mut v: ui.View<SidebarMsg>) {
     let width = fit_width(s.width)
-    let t = s.tree(l, current, v.height())
+    let t = s.tree(current, v.height())
     let panel = v.style(ui.Style { bg: .Some(ink(PANEL)) })
     v.stack("sidebar", ui.Box { w: .Fixed(width), h: .Fill, style: panel }) { mut v =>
         v.col("parts", ui.Box { h: .Fill }) { mut v =>
@@ -285,13 +294,13 @@ fn draw_button(key: str, symbol: str, label: str, color: u32, move msg: SidebarM
 /// Only the rows that show are drawn. The one being dragged always is, because the drag ends when
 /// its row goes away.
 fn draw_tree(s: Sidebar, t: Tree, current: str, width: f32, mut v: ui.View<SidebarMsg>) {
-    let first = std.num.min(std.f32.floor(t.top / ROW).to_u64(), t.rows.len())
-    let end = std.num.min(first + std.f32.floor(t.tall / ROW).to_u64() + 2, t.rows.len())
-    let held: Option<u64> = if s.drag is .Some(d) { t.rows.find_index { r => r.folder == d.folder && r.name == d.name } } else { .None }
+    let first = std.num.min(std.f32.floor(t.top / ROW).to_u64(), s.rows.len())
+    let end = std.num.min(first + std.f32.floor(t.tall / ROW).to_u64() + 2, s.rows.len())
+    let held: Option<u64> = if s.drag is .Some(d) { s.rows.find_index { r => r.folder == d.folder && r.name == d.name } } else { .None }
     let extra: Option<u64> = if held is .Some(i) && (i < first || i >= end) { held } else { .None }
     let at = ui.ListAt {
         first, end: if extra is .Some(_) { end + 1 } else { end }, anchor: first
-        top: first.to_f32() * ROW - t.top, sticky: .None, count: t.rows.len()
+        top: first.to_f32() * ROW - t.top, sticky: .None, count: s.rows.len()
     }
     v.col("tree", ui.Box { h: .Fill }) { mut v =>
         let look = v.style(ui.Style { pad: ui.Insets.xy(MARGIN, 0.0), clip_children: true })
@@ -302,15 +311,15 @@ fn draw_tree(s: Sidebar, t: Tree, current: str, width: f32, mut v: ui.View<Sideb
     }
     v.on_input { move e =>
         let .Wheel { dy, .. } = e.kind else { return .Pass }
-        let top = scrolled(t.top + dy, t.rows.len(), .None, t.tall)
+        let top = scrolled(t.top + dy, s.rows.len(), .None, t.tall)
         if top == t.top { return .Take }
-        let into: Option<str> = if s.drag is .Some(d) { t.landing(top, d.name, d.folder, d.x, d.y, width) } else { .None }
+        let into: Option<str> = if s.drag is .Some(d) { t.landing(s.rows, top, d.name, d.folder, d.x, d.y, width) } else { .None }
         .Send(.Scroll { top, into })
     }
 }
 
 fn draw_item(s: Sidebar, t: Tree, i: u64, current: str, width: f32, mut v: ui.View<SidebarMsg>) {
-    let r = t.rows[i]
+    let r = s.rows[i]
     // A note and a folder can have the same name.
     let key = if r.folder { "${r.name}/" } else { r.name.clone() }
     let open = !r.folder && r.name == current
@@ -348,7 +357,7 @@ fn draw_item(s: Sidebar, t: Tree, i: u64, current: str, width: f32, mut v: ui.Vi
 
 fn dragged_to(s: Sidebar, t: Tree, r: Item, e: ui.DragEvent, width: f32) -> Option<SidebarMsg> {
     let far = s.drag is .Some(_) || e.dx * e.dx + e.dy * e.dy >= SHAKY * SHAKY
-    let into = t.landing(t.top, r.name, r.folder, e.x, e.y, width)
+    let into = t.landing(s.rows, t.top, r.name, r.folder, e.x, e.y, width)
     match e.kind {
         .Start => .Some(.Grab { top: t.top })
         .Move => if far { .Some(.Pull { name: r.name.clone(), folder: r.folder, x: e.x, y: e.y, into }) } else { .None }
