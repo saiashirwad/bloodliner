@@ -111,3 +111,10 @@ test "a new file can have any name a file can have" {
         assert trouble("") is .Some(_)
     }
 }
+
+test "nothing is dropped until something is" {
+    provide { FileDrops } {
+        assert drop_woken() > 0
+        assert dropped() is .None
+    }
+}

@@ -1,8 +1,10 @@
-// Saves a file so that it stays the same file to Finder. `src/files.blood` is the only caller.
-#import <Foundation/Foundation.h>
+// Two things only macOS can do for us: saving a file so it stays the same file to Finder, and taking
+// files that are dropped on the window. `src/files.blood` is the only caller.
+#import <AppKit/AppKit.h>
 #import <copyfile.h>
 #import <errno.h>
 #import <fcntl.h>
+#import <pthread.h>
 #import <stdatomic.h>
 #import <sys/attr.h>
 #import <sys/stat.h>
@@ -106,4 +108,111 @@ int32_t bloodliner_file_save(const uint8_t *path, size_t path_len, const uint8_t
     else if (old >= 0) close(old);
     free(name);
     return wrong;
+}
+
+// Dropping
+
+// The UI kit doesn't pass on dropped files, but macOS lets any view in a window take them. So ours
+// lies underneath everything the kit draws, where it's never seen or clicked. A drop goes to the
+// front view that asked for files, and the kit's views don't ask.
+//
+// All of this happens on the main thread, in between the app's turns.
+
+@interface BloodlinerDrop : NSObject
+@property NSData *paths;
+@property NSPoint place;
+@end
+@implementation BloodlinerDrop
+@end
+
+static NSMutableArray<BloodlinerDrop *> *drops;
+static int drop_ends[2] = { -1, -1 };
+
+static void open_drops(void) {
+    if (drops) return;
+    drops = [NSMutableArray new];
+    if (pipe(drop_ends) != 0) return;
+    for (int i = 0; i < 2; i++) {
+        fcntl(drop_ends[i], F_SETFL, O_NONBLOCK);
+        fcntl(drop_ends[i], F_SETFD, FD_CLOEXEC);
+    }
+}
+
+static NSArray<NSURL *> *files_on(NSPasteboard *board) {
+    return [board readObjectsForClasses:@[ NSURL.class ] options:@{ NSPasteboardURLReadingFileURLsOnlyKey: @YES }];
+}
+
+@interface BloodlinerDropView : NSView
+@end
+
+@implementation BloodlinerDropView
+// The kit counts from the top left.
+- (BOOL)isFlipped { return YES; }
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)drag {
+    if (files_on(drag.draggingPasteboard).count == 0) return NSDragOperationNone;
+    // A copy, or whatever else the other app allows. We never take the file away from it.
+    for (NSNumber *way in @[ @(NSDragOperationCopy), @(NSDragOperationLink), @(NSDragOperationGeneric) ]) {
+        if (drag.draggingSourceOperationMask & way.unsignedIntegerValue) return way.unsignedIntegerValue;
+    }
+    return NSDragOperationNone;
+}
+
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)drag {
+    NSMutableData *paths = [NSMutableData data];
+    for (NSURL *url in files_on(drag.draggingPasteboard)) {
+        // Finder can give a number instead of a path.
+        NSString *path = url.filePathURL.path;
+        if (path.length == 0) continue;
+        if (paths.length > 0) [paths appendBytes:"" length:1];
+        [paths appendData:[path dataUsingEncoding:NSUTF8StringEncoding]];
+    }
+    if (paths.length == 0) return NO;
+    BloodlinerDrop *drop = [BloodlinerDrop new];
+    drop.paths = paths;
+    drop.place = [self convertPoint:drag.draggingLocation fromView:nil];
+    [drops addObject:drop];
+    (void)!write(drop_ends[1], "", 1);
+    return YES;
+}
+@end
+
+// Puts our view in the app's window. It's there already on every turn but the first.
+static void lie_in_wait(void) {
+    static __weak BloodlinerDropView *ours;
+    if (ours.window || !NSApp) return;
+    for (NSWindow *window in NSApp.windows) {
+        // Dialogs are panels.
+        if ([window isKindOfClass:NSPanel.class] || !(window.styleMask & NSWindowStyleMaskTitled) || !window.contentView) continue;
+        BloodlinerDropView *view = [[BloodlinerDropView alloc] initWithFrame:window.contentView.bounds];
+        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [view registerForDraggedTypes:@[ NSPasteboardTypeFileURL ]];
+        [window.contentView addSubview:view positioned:NSWindowBelow relativeTo:nil];
+        ours = view;
+        return;
+    }
+}
+
+// Can be read from as soon as something is dropped.
+int32_t bloodliner_file_drop_wake(void) { open_drops(); return drop_ends[0]; }
+
+// How many bytes the paths of the next drop take up. 0 means nothing was dropped.
+uint64_t bloodliner_file_drop_size(void) {
+    if (!pthread_main_np()) return 0;
+    char bytes[64];
+    open_drops();
+    @autoreleasepool { lie_in_wait(); }
+    while (read(drop_ends[0], bytes, sizeof bytes) > 0) {}
+    return drops.firstObject.paths.length;
+}
+
+// The paths of the next drop with a zero byte in between, and where it landed. Then it's forgotten.
+void bloodliner_file_drop_take(uint8_t *out, size_t out_len, float *x, float *y) {
+    BloodlinerDrop *drop = drops.firstObject;
+    if (!drop) return;
+    memcpy(out, drop.paths.bytes, MIN(out_len, drop.paths.length));
+    *x = (float)drop.place.x;
+    *y = (float)drop.place.y;
+    [drops removeObjectAtIndex:0];
 }
