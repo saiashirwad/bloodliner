@@ -418,6 +418,18 @@ test "pasting an address over selected words, and words with spaces around them"
     }
 }
 
+test "dragging past the ends of the text selects all the way" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- one two three\n")?
+        let b = Bench.open("Plan")?
+        let from = b.at_text(0, 7)
+        b.drag(from, (from.0 - 20.0, from.1 + 300.0))
+        assert b.stage.app.field.selected() == " three"
+        b.drag(from, (from.0 + 20.0, 50.0))
+        assert b.stage.app.field.selected() == "one two"
+    }
+}
+
 test "double-clicking selects a word, and three clicks select the row" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n- one two three\n")?

@@ -856,11 +856,12 @@ fn App.drag(mut a: App) {
         .Text => {
             let k = a.page.row_at(y)
             let i = a.page.rows[k].i
-            if i == a.outline.at && y > HEAD - 30.0 && y < a.page.end + 30.0 {
-                a.field.drag(a.page.nearest(k, a.x, y))
+            if i == a.outline.at {
+                // Past the first or last row, it's everything up to that end.
+                a.field.drag(if y < HEAD { 0 } else if y >= a.page.end { a.field.value.len() } else { a.page.nearest(k, a.x, y) })
                 a.outline.caret = a.field.selection.caret
                 a.lay_out()
-            } else if i != a.outline.at {
+            } else {
                 // Out of the row, so from here on it's whole rows that get selected.
                 let here = a.outline.at
                 a.outline.select(here, i)
