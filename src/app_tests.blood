@@ -995,6 +995,22 @@ test "renaming another note leaves a new one that has no file yet alone" {
     }
 }
 
+test "a message stays long enough to read, and then goes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.say("b")
+        put("Plan", "- theirs\n")?
+        b.wait(400)
+        assert b.stage.app.problem.contains("Plan (my copy)")
+        b.say("c")
+        b.wait(3000)
+        assert b.stage.app.problem.contains("Plan (my copy)") && says("Plan") == "- theirsc\n"
+        b.wait(10000)
+        assert b.stage.app.problem == ""
+    }
+}
+
 test "after pasting several lines you can go on typing" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?

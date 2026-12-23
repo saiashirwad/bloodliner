@@ -88,8 +88,8 @@ fn draw_page(a: App, mut v: ui.View<Msg>) {
         for s in r.pictures { if picture_file(a.library.root, a.name, s.place) is .Some(f) { draw_picture(a.pictures, f, r.left, s.y - a.scroll, a.room_for(r.left), mut v) } }
     }
     draw_typing(a, mut v)
-    if a.outline.selecting() { draw_hints(a, mut v) }
-    if a.problem.len() > 0 { draw_problem(a, mut v) }
+    // They go in the same place, and what went wrong matters more.
+    if a.problem.len() > 0 { draw_problem(a, mut v) } else if a.outline.selecting() { draw_hints(a, mut v) }
 }
 
 fn draw_head(a: App, mut v: ui.View<Msg>) {

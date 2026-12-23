@@ -33,6 +33,8 @@ pub enum Msg {
     Resize { w: f32, h: f32 }
     /// Another app may have changed something.
     Look
+    /// A message has been up long enough.
+    Hush { told: u64 }
     Save
 }
 
@@ -95,7 +97,11 @@ pub struct App {
     /// What we last put on the clipboard, so our own rows come back exactly as they were.
     copied: str = ""
     errand: Option<Errand> = .None
+    /// What went wrong, for a while or until a note that couldn't be saved is. `told` counts them, so
+    /// an older one's time running out doesn't take a newer one away.
     problem: str = ""
+    failing: bool = false
+    told: u64 = 0
 }
 
 /// The strip at the top belongs to macOS: it's where you drag the window.
@@ -267,8 +273,8 @@ fn App.free_name(a: App, name: str) -> str needs { World } {
 fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
     let new = a.library.find(name) is .None
     try { a.library.save(name, text)? }
-    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; return false } }
-    a.problem = ""
+    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; a.failing = true; return false } }
+    if a.failing { a.failing = false; a.problem = "" }
     // Links that led nowhere may lead here now.
     if new { a.find_mentions() }
     true
@@ -362,6 +368,12 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
 // Messages
 
 pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
+    let was = a.problem.clone()
+    a.take_turn(move msg, mut cmds)
+    if a.problem.len() > 0 && a.problem != was { a.told += 1; cmds.after(std.time.millis(8000), .Hush { told: a.told }) }
+}
+
+fn App.take_turn(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
     let rev = a.outline.rev
     let zoom = a.outline.zoom
     let name = a.name.clone()
@@ -400,6 +412,7 @@ pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
         .PastePicture(png) => a.paste_picture(png)
         .PasteFiles(paths) => a.paste_files(paths)
         .Ready => return
+        .Hush { told } => { if told == a.told && !a.failing { a.problem = "" }; return }
         .Resize { w, h } => {
             let seen = a.sees_caret()
             a.w = w
