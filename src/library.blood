@@ -592,28 +592,40 @@ pub fn Library.put(mut l: Library, name: str, text: str, stamp: Stamp) {
 pub struct Item { name: str, depth: u64, folder: bool, folded: bool }
 
 /// Folders and notes in the order they're listed: folders first, then the alphabet. `current` is
-/// there even if it isn't a file yet.
+/// there even if it isn't a file yet. This runs for every frame, so it relies on `sort` having put
+/// both in order already.
 pub fn Library.tree(l: Library, folded: Vec<str>, current: str) -> Vec<Item> {
     let folders = l.folders.clone()
     let names: Vec<str> = [e.name.clone() for e in l.notes]
     if current.len() > 0 && l.find(current) is .None {
-        names.push(current.clone())
+        slot_in(mut names, current)
         let up = folder_of(current).to_owned()
-        while up.len() > 0 { if !folders.contains(up) { folders.push(up.clone()) }; up = folder_of(up).to_owned() }
+        while up.len() > 0 { if !folders.contains(up) { slot_in(mut folders, up) }; up = folder_of(up).to_owned() }
     }
-    folders.sort_by { (a: str, b: str) -> Ordering => in_order(a, b) }
-    names.sort_by { (a: str, b: str) -> Ordering => in_order(a, b) }
-    let out: Vec<Item> = []
-    list(folders, names, folded, "", 0, mut out)
+    let inside: Map<str, Vec<Item>> = Map.new()
+    for name in move folders { inside.push_entry(folder_of(name).to_owned(), Item { folded: folded.contains(name), name, depth: 0, folder: true }) }
+    for name in move names { inside.push_entry(folder_of(name).to_owned(), Item { name, depth: 0, folder: false, folded: false }) }
+    let out: Vec<Item> = Vec.with_capacity(l.folders.len() + l.notes.len())
+    list(mut inside, "", 0, mut out)
     out
 }
 
-fn list(folders: Vec<str>, names: Vec<str>, folded: Vec<str>, inside: str, depth: u64, mut out: Vec<Item>) {
-    for f in folders {
-        if folder_of(f) != inside { continue }
-        let shut = folded.contains(f)
-        out.push(Item { name: f.clone(), depth, folder: true, folded: shut })
-        if !shut { list(folders, names, folded, f, depth + 1, mut out) }
+/// Adds a name where it belongs in the alphabet.
+fn slot_in(mut names: Vec<str>, name: str) {
+    let low: u64 = 0
+    let high = names.len()
+    while low < high {
+        let mid = (low + high) / 2
+        if in_order(names[mid], name) is .Greater { high = mid } else { low = mid + 1 }
     }
-    for n in names { if folder_of(n) == inside { out.push(Item { name: n.clone(), depth, folder: false, folded: false }) } }
+    let _ = try names.insert(low, name.clone())
+}
+
+fn list(mut inside: Map<str, Vec<Item>>, folder: str, depth: u64, mut out: Vec<Item>) {
+    for i in move inside.take_or_default(folder) {
+        let open = i.folder && !i.folded
+        let name = if open { i.name.clone() } else { "" }
+        out.push(Item { depth, ..i })
+        if open { list(mut inside, name, depth + 1, mut out) }
+    }
 }

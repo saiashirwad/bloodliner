@@ -14,13 +14,14 @@ pub fn Widths.of(w: Widths, letter: str) -> f32 {
 }
 
 /// A place the caret can be: before the character at byte `at`.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Stop { at: u64, line: u64, x: f32 }
 
 /// A stretch of one line that's drawn in one go. Emoji each have their own.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Run { from: u64, to: u64, line: u64, x: f32, w: f32, look: Look, emoji: bool = false }
 
+@derive(Eq)
 pub struct Flow {
     /// How far the text reaches on each line, not counting the spaces at its end.
     lines: Vec<f32> = []
@@ -34,6 +35,7 @@ struct Glyph { at: u64, to: u64, c: u32, w: f32, look: Look, hidden: bool, emoji
 pub fn flow(text: str, pieces: Vec<Piece>, widths: Widths, size: f32, width: f32) -> Flow {
     let g = glyphs(text, pieces, widths, size)
     let f = Flow {}
+    f.stops.reserve(g.len())
     let x: f32 = 0.0
     let ink: f32 = 0.0
     let i: u64 = 0
@@ -111,6 +113,13 @@ fn Flow.turn(mut f: Flow, at: u64, ink: f32) {
     f.stops[last] = Stop { at, line: f.lines.len(), x: 0.0 }
 }
 
+/// Whether text that was wrapped to `was` would come out the same at another width. A single line
+/// does, as long as nothing at its end hangs over the edge.
+fn Flow.fits(f: Flow, was: f32, width: f32) -> bool {
+    let end = if f.stops.len() > 0 { f.stops[f.stops.len() - 1].x } else { 0.0 }
+    was == width || (f.lines.len() == 1 && end < was && end <= width)
+}
+
 /// Where the caret is drawn for byte `at`.
 pub fn Flow.find(f: Flow, at: u64) -> Stop {
     let found = f.stops[0]
@@ -158,6 +167,8 @@ enum Kind {
 }
 
 fn kind(c: u32) -> Kind {
+    // Nearly everything is a letter, so that's settled first.
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { return .Plain }
     if c == '-' { return .Hyphen }
     if c == '%' { return .Percent }
     if c == '\'' || c == '"' || c == 0x2019 || c == 0xA0 { return .Glue }
