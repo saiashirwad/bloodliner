@@ -1,0 +1,60 @@
+/// The colours and typefaces everything is drawn with: near-black, white and one red.
+namespace bloodliner
+
+pub const BLACK: u32 = 0x0A0A0A
+/// The sidebar, and then whatever sits on top of either.
+pub const PANEL: u32 = 0x101010
+pub const RAISED: u32 = 0x191919
+pub const EDGE: u32 = 0x262626
+pub const GREY: u32 = 0x777777
+pub const SOFT: u32 = 0xB5B5B5
+pub const WHITE: u32 = 0xF2F2F2
+pub const RED: u32 = 0xDC1F3A
+
+pub fn ink(color: u32, alpha: f32 = 1.0) -> ui.Color { ui.Color.from_rgb(color, alpha) }
+
+/// `top` over `under`, `share` of the way there. For tints that sit on something solid.
+pub fn mix(under: u32, top: u32, share: f32) -> ui.Color { ui.Color.over_srgb(ink(under), ink(top), share) }
+
+pub const REGULAR: u8 = 16
+pub const BOLD: u8 = 17
+pub const ITALIC: u8 = 18
+pub const BOLD_ITALIC: u8 = 19
+
+/// One of the four, the file it's in, and what to use on a Mac without that file.
+pub struct Face { slot: u8, file: str, spare: str }
+
+/// SF Mono, which comes with Terminal. Every letter in every style is equally wide, so making a
+/// word bold never moves the words after it.
+pub fn faces() -> Vec<Face> {
+    let folder = "/System/Applications/Utilities/Terminal.app/Contents/Resources/Fonts"
+    [
+        Face { slot: REGULAR, file: "$folder/SF-Mono-Regular.otf", spare: "Menlo-Regular" }
+        Face { slot: BOLD, file: "$folder/SF-Mono-Semibold.otf", spare: "Menlo-Bold" }
+        Face { slot: ITALIC, file: "$folder/SF-Mono-RegularItalic.otf", spare: "Menlo-Italic" }
+        Face { slot: BOLD_ITALIC, file: "$folder/SF-Mono-SemiboldItalic.otf", spare: "Menlo-BoldItalic" }
+    ]
+}
+
+/// How wide a letter is, as a share of its size.
+pub const LETTER: f32 = 0.618164
+
+pub fn mono(size: f32, face: u8 = REGULAR) -> ui.Font { ui.Font.sized(size, face) }
+
+/// How wide a line of ordinary letters is.
+pub fn width_of(text: str, size: f32) -> f32 { letters_in(text).to_f32() * size * LETTER }
+
+pub fn letters_in(text: str) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() { i = text.next_grapheme(i); n += 1 }
+    n
+}
+
+/// At most `most` letters of some text, with … if any are missing.
+pub fn clip(text: str, most: u64) -> str {
+    if letters_in(text) <= most { return text.clone() }
+    let i: u64 = 0
+    for _ in 1..std.num.max(most, 1) { i = text.next_grapheme(i) }
+    "${text[0..i].trim_end()}…"
+}

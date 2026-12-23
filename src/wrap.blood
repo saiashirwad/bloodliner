@@ -4,7 +4,7 @@ namespace bloodliner
 
 /// How wide letters are, as a share of the text size. In this typeface they're all the same, except
 /// for the ones it borrows from others: Chinese, emoji and so on. Those get measured one by one.
-pub struct Widths { letter: f32 = 0.6, odd: Map<str, f32> = Map.new() }
+pub struct Widths { letter: f32 = LETTER, odd: Map<str, f32> = Map.new() }
 
 pub fn Widths.of(w: Widths, letter: str) -> f32 {
     if w.odd.lookup(letter) is .Some(known) { return known }
