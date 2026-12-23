@@ -78,7 +78,7 @@ fn run(mut o: bloodliner.Outline, c: Command) {
         .Plain => o.set_mark(.Plain)
         .ForwardDelete => if selecting { o.delete() } else { o.join_next() }
         .Code => o.toggle_code("")
-        .Leave(down) => if !selecting && o.rows[o.at].is_code() { o.leave_code(down) }
+        .Leave(down) => if !selecting && o.rows[o.at].is_code() { o.add_row(down) }
     }
 }
 

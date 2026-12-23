@@ -1296,17 +1296,6 @@ test "what went wrong is said in words" {
     for kind in [std.sys.IoKind.NotFound, .Denied, .Exists, .IsDir, .Other { code: 30 }, .Other { code: 5 }] { let words = why(kind); assert words.len() > 3 && !words.contains("code") && !words.contains("_") }
 }
 
-test "the keys that open the palette close it" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
-        put("Plan", "- a\n")?
-        let b = Bench.open("Plan")?
-        b.cmd('k')
-        assert b.stage.app.palette is .Some(_)
-        b.cmd('k')
-        assert b.stage.app.palette is .None && b.scene.focused() == field_id()
-    }
-}
-
 test "typing with rows selected goes on in the row" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- one\n- two\n")?
@@ -1330,5 +1319,28 @@ test "Escape twice comes back to the same place" {
         b.key(.Escape); b.key(.Down); b.key(.Enter)
         b.say("X")
         assert b.here() == "threeX"
+    }
+}
+
+test "clicking under code or a picture goes on below it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- ```\n  b\n  ```\n")?
+        let b = Bench.open("Plan")?
+        b.click(500.0, 600.0)
+        b.say("c")
+        assert b.rows() == "- a\n- ```\n  b\n  ```\n- c\n"
+        b.click(500.0, 600.0)
+        assert b.stage.app.outline.rows.len() == 3 && b.here() == "c"
+    }
+}
+
+test "the keys that open the palette close it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.cmd('k')
+        assert b.stage.app.palette is .Some(_)
+        b.cmd('k')
+        assert b.stage.app.palette is .None && b.scene.focused() == field_id()
     }
 }

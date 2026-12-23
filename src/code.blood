@@ -36,8 +36,8 @@ fn ends_empty(text: str) -> bool {
     true
 }
 
-/// Goes on in a new row below the code, or above it.
-pub fn Outline.leave_code(mut o: Outline, down: bool) {
+/// Goes on in a new row below this one, or above it. That's how you get out of code.
+pub fn Outline.add_row(mut o: Outline, down: bool) {
     let here = o.at
     let (depth, mark) = (o.rows[here].depth, o.rows[here].mark)
     if !down && o.page() == .Some(here) { return }

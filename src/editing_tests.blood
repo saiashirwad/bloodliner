@@ -120,7 +120,7 @@ fn act(mut o: Outline, mut random: std.Tape) -> str {
         35 => { o.reach(down); "reach $down" }
         36 => { o.undo(); "undo" }
         37 | 38 => { o.toggle_code(if down { "" } else { "js" }); "toggle_code" }
-        39 => { if o.selecting() { return "nothing" }; o.leave_code(down); "leave_code" }
+        39 => { if o.selecting() { return "nothing" }; o.add_row(down); "add_row" }
         40 => { o.set_language(i, "py"); "set_language $i" }
         41 => { if o.selecting() { return "nothing" }; let at = o.at; o.type_text("```${["", "js", " a b "][random.pick(3)]}", 3, true); o.go_end(at); o.split(); "open code" }
         _ => { o.redo(); "redo" }
@@ -172,7 +172,7 @@ fn harm_done(a: Outline, what: str, b: Outline) -> str {
     let plain = !has_code(a) && !has_code(b)
     // After ```, Enter takes those away and starts a block of code.
     let opens = word == "split" && !a.rows[a.at].is_code() && b.rows[a.at].is_code()
-    if is_one("split join join_next toggle_code leave_code", word) && !opens && bytes_in(a, plain) != bytes_in(b, plain) { return "it lost something" }
+    if is_one("split join join_next toggle_code add_row", word) && !opens && bytes_in(a, plain) != bytes_in(b, plain) { return "it lost something" }
     if is_one("indent outdent set_mark cycle_task check toggle_fold fold zoom select pick up reach", word) {
         if all_text(a) != all_text(b) { return "it changed what's written" }
     }
