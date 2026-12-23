@@ -8,12 +8,12 @@ const LINE: f32 = 22.0
 /// Room above and below a row's text.
 const GAP: f32 = 3.0
 /// One level in, which is also how far a bullet is from its text.
-const STEP: f32 = 22.0
+const INDENT: f32 = 22.0
 const ARROW: f32 = 18.0
 const CHECK: f32 = 24.0
 /// The widest text gets, and the least room on either side of it.
-const WIDEST: f32 = 720.0
-const MARGIN: f32 = 52.0
+const TEXT_WIDTH: f32 = 720.0
+const PAGE_MARGIN: f32 = 52.0
 /// Above the first row: the title, or the way back out when zoomed in.
 const HEAD: f32 = 84.0
 pub const SMALL: f32 = 11.5
@@ -99,7 +99,7 @@ pub struct Setting {
 
 /// `picture` answers how big a picture is drawn in the width there is, if it's one we can show.
 pub fn arrange(o: Outline, s: Setting, picture: |str, f32| -> Option<(f32, f32)>) -> Page {
-    let width = std.num.max(120.0, std.num.min(WIDEST, s.w - 2.0 * MARGIN))
+    let width = std.num.max(120.0, std.num.min(TEXT_WIDTH, s.w - 2.0 * PAGE_MARGIN))
     let p = Page { w: s.w, h: s.h, width, left: ((s.w - width) / 2.0).floor(), count: s.count }
     let page = o.page()
     let floor = o.floor()
@@ -117,8 +117,8 @@ pub fn arrange(o: Outline, s: Setting, picture: |str, f32| -> Option<(f32, f32)>
         let (size, line) = letter_size(look.heading, heading)
         // A heading gets some air above it, unless it's the first thing on the page.
         let top = if look.heading > 0 && p.rows.len() > 0 && !heading { GAP + 9.0 } else { GAP }
-        let x = p.left + (if heading { 0.0 } else { (r.depth - floor).to_f32() * STEP })
-        let left = x + (if r.plain() || heading { 0.0 } else { STEP + number_room(number) }) + (if r.task is .None { 0.0 } else { CHECK })
+        let x = p.left + (if heading { 0.0 } else { (r.depth - floor).to_f32() * INDENT })
+        let left = x + (if r.plain() || heading { 0.0 } else { INDENT + number_room(number) }) + (if r.task is .None { 0.0 } else { CHECK })
         let room = std.num.max(60.0, p.left + width - left)
         let pictures: Vec<Shown> = []
         for n in 0..look.links.len() {
@@ -293,12 +293,12 @@ pub fn Page.landing(p: Page, o: Outline, x: f32, y: f32) -> Landing {
     if to < top { to = top }
     if to > first && to < end { to = first }
     let (low, high) = o.room(to)
-    let steps = std.num.max(0.0, (x - p.left + STEP / 2.0) / STEP).to_u64()
+    let steps = std.num.max(0.0, (x - p.left + INDENT / 2.0) / INDENT).to_u64()
     Landing { to, depth: std.num.clamp(o.floor() + steps, low, high) }
 }
 
 /// Where the line that shows a landing starts.
 pub fn Page.landing_line(p: Page, o: Outline, l: Landing) -> (f32, f32) {
     let y = if p.find(l.to) is .Some(k) { p.rows[k].y } else { p.end }
-    (p.left + (l.depth - o.floor()).to_f32() * STEP, y)
+    (p.left + (l.depth - o.floor()).to_f32() * INDENT, y)
 }
