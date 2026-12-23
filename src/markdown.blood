@@ -122,7 +122,7 @@ fn read_line(line: str, open: Vec<Open>) -> Line {
         let c: u64 = 0
         while from < at && c < edge { c = after(c, line.byte(from)); from += 1 }
         let text = line[from..].clone()
-        if text.starts_with("\\") && looks_special(text[1..]) { text = text[1..].clone() }
+        if escaped(text) { text = text[1..].clone() }
         return Line { depth, column, width: 0, space: line[0..from].clone(), mark, task: .None, text }
     }
     let text = if at + size < line.len() { line[at + size..].clone() } else { "" }
@@ -156,8 +156,8 @@ fn new_line(r: Row, n: u64, open: Vec<Open>, f: Format) -> str {
     // Inside "1. " other apps want at least three spaces.
     else if !r.plain() && r.depth > 0 && columns(f.indent) >= open[r.depth - 1].width { space = "${open[r.depth - 1].space}${f.indent}" }
     let line = "$space$body"
-    // Spaces at the start of plain text could put it inside something else, and then they have to go.
-    if r.plain() && !read_line(line, open).says(r, n) { "$space${body.trim_start()}" } else { line }
+    // Spaces at the start of plain text could put it inside something else.
+    if r.plain() && !read_line(line, open).says(r, n) { "$space\\$body" } else { line }
 }
 
 /// The spaces that put plain text at `depth`: as far in as the text of the row it's inside, but no
@@ -192,7 +192,12 @@ fn mark_of(body: str) -> (Mark, u64) {
 /// Plain text that would be read back as something else. A backslash in front keeps it text.
 fn looks_special(text: str) -> bool {
     let body = text.trim_start()
-    body.trim() == FOLDED || !(mark_of(body).0 is .Plain) || (text.starts_with("\\") && looks_special(text[1..]))
+    body.trim() == FOLDED || !(mark_of(body).0 is .Plain) || escaped(text)
+}
+
+/// Plain text that only starts with a backslash to keep the rest from meaning something else.
+fn escaped(text: str) -> bool {
+    text.starts_with("\\") && (text[1..].starts_with(" ") || text[1..].starts_with("\t") || looks_special(text[1..]))
 }
 
 /// The same, for text after a bullet.

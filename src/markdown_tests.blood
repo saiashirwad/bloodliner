@@ -117,3 +117,9 @@ test "plain text stays inside the row it's in when that row's list barely starts
     let back = read_note(write_note(note.rows, note.format)).rows
     assert back.len() == 6 && back[3].depth == 1 && back[3].text == "words" && back[4].depth == 1
 }
+
+test "spaces at the start of plain text survive under a bullet" {
+    let o = Outline.from_rows([Row { id: 0, text: "a" }, Row { id: 1, mark: .Plain, text: "    code" }, Row { id: 2, mark: .Plain, text: "\\ x" }])
+    let back = Outline.from_markdown(o.markdown())
+    assert back.rows[1].text == "    code" && back.rows[1].depth == 0 && back.rows[2].text == "\\ x"
+}
