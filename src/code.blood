@@ -1,0 +1,215 @@
+/// Blocks of code: typing in one, turning rows into one and back, and the colours of each language.
+/// A block is one row, and the ``` lines around it aren't part of its text, so nobody can delete half
+/// of them. `markdown.blood` puts them in the file.
+namespace bloodliner
+
+// Rows and code
+
+/// Enter in code. The new line starts as far in as this one. After two empty lines at the end there's
+/// nothing more to write here, so those go and you're in a new row below.
+fn Outline.break_line(mut o: Outline) {
+    let here = o.at
+    let (text, at) = (o.rows[here].text.clone(), o.caret)
+    if at == text.len() && ends_empty(text) {
+        o.remember()
+        o.rows[here].text = text[0..line_stop(text, text.trim_end().len())].clone()
+        o.add_below("")
+        return
+    }
+    let from = line_start(text, at)
+    let to = from
+    while to < at && is_space(text.byte(to)) { to += 1 }
+    o.remember()
+    o.rows[here].text = "${text[0..at]}\n${text[from..to]}${text[at..]}"
+    o.caret = at + 1 + (to - from)
+}
+
+/// Whether some code ends in two empty lines, or is nothing but those.
+fn ends_empty(text: str) -> bool {
+    let end = text.len()
+    for _ in 0..2u64 {
+        while end > 0 && is_space(text.byte(end - 1)) { end -= 1 }
+        if end == 0 { return text.contains("\n") }
+        if text.byte(end - 1) != '\n' { return false }
+        end -= 1
+    }
+    true
+}
+
+/// Goes on in a new row below the code, or above it.
+pub fn Outline.leave_code(mut o: Outline, down: bool) {
+    let here = o.at
+    let (depth, mark) = (o.rows[here].depth, o.rows[here].mark)
+    if !down && o.page() == .Some(here) { return }
+    o.remember()
+    if down { o.add_below(""); return }
+    o.insert(here, depth, "")
+    o.rows[here].mark = mark.next()
+    o.go(here, 0)
+}
+
+/// Turns the chosen rows into one block of code, or a block back into a row for every line. A row on
+/// its own leaves what's inside it alone.
+pub fn Outline.toggle_code(mut o: Outline, info: str) {
+    let (first, end) = if o.selecting() { o.chosen() } else { (o.at, o.at + 1) }
+    if o.selecting() && first < o.bounds().0 { return }
+    if o.rows[first].is_code() && end == first + 1 { o.open_code(first); return }
+    let level = o.level_of(first, end)
+    let lines: Vec<str> = []
+    for i in first..end {
+        let space = std.text.repeat("  ", o.rows[i].depth - level)
+        for line in std.text.split(o.rows[i].text, "\n") { lines.push(if line.is_empty() { "" } else { "$space$line" }) }
+    }
+    o.remember()
+    o.rows[first].text = std.text.join(lines, "\n")
+    o.rows[first].code = .Some(info.clone())
+    o.rows[first].task = .None
+    if end > first + 1 {
+        let rest = o.rows.len() - (end - first - 1)
+        o.swap(first + 1, end, o.rows.len())
+        o.rows.truncate(rest)
+        o.rows[first].folded = false
+    }
+    o.go_end(first)
+}
+
+/// A block of code becomes ordinary rows, all at its level. If it heads the page, the rest of them go
+/// inside the first, or they'd be off screen.
+fn Outline.open_code(mut o: Outline, here: u64) {
+    let (depth, mark, folded) = (o.rows[here].depth, o.rows[here].mark, o.rows[here].folded)
+    let lines = std.text.split(o.rows[here].text, "\n")
+    o.remember()
+    o.rows[here].code = .None
+    o.rows[here].text = lines[0].clone()
+    let bottom = o.rows.len()
+    let heads = o.page() == .Some(here)
+    for k in 1..lines.len() {
+        o.rows.push(Row { id: o.next_id, depth: if heads { depth + 1 } else { depth }, text: lines[k].clone(), mark: mark.next() })
+        o.next_id += 1
+    }
+    o.swap(here + 1, bottom, bottom + lines.len() - 1)
+    // What was inside the code is inside its last line now.
+    let last = here + lines.len() - 1
+    if last > here && folded && !heads { o.rows[here].folded = false; o.rows[last].folded = true }
+    o.go(here, 0)
+}
+
+pub fn Outline.set_language(mut o: Outline, i: u64, info: str) {
+    if !o.rows[i].is_code() || o.rows[i].code == .Some(info.clone()) { return }
+    o.remember()
+    o.rows[i].code = .Some(info.clone())
+}
+
+// Lines
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\t' }
+
+/// Where the line that byte `at` is on starts, and where it ends.
+pub fn line_start(text: str, at: u64) -> u64 { let k = at; while k > 0 && text.byte(k - 1) != '\n' { k -= 1 }; k }
+pub fn line_stop(text: str, at: u64) -> u64 { let k = at; while k < text.len() && text.byte(k) != '\n' { k += 1 }; k }
+
+pub fn line_edge(text: str, at: u64, right: bool) -> u64 { if right { line_stop(text, at) } else { line_start(text, at) } }
+
+/// One level in, the way this code does it already: a tab, or however many spaces the least indented
+/// line has.
+fn step_of(text: str) -> str {
+    let least: u64 = 0
+    for line in std.text.split(text, "\n") {
+        if line.starts_with("\t") { return "\t" }
+        let n = line.len() - line.trim_start().len()
+        if n > 1 && n < line.len() && (least == 0 || n < least) { least = n }
+    }
+    std.text.repeat(" ", if least == 0 || least > 8 { 2 } else { least })
+}
+
+/// Tab and Shift-Tab: moves the selected lines in or out. With nothing selected, Tab only puts space
+/// where the caret is. Answers the new text, and both ends of the selection.
+pub fn shift_lines(text: str, anchor: u64, caret: u64, deeper: bool) -> (str, u64, u64) {
+    let step = step_of(text)
+    if deeper && anchor == caret {
+        let column = caret - line_start(text, caret)
+        let space = if step == "\t" { step.clone() } else { std.text.repeat(" ", step.len() - column % step.len()) }
+        return ("${text[0..caret]}$space${text[caret..]}", caret + space.len(), caret + space.len())
+    }
+    let ends = [anchor, caret]
+    let last = std.num.max(anchor, caret)
+    let at = line_start(text, std.num.min(anchor, caret))
+    let out = text[0..at].clone()
+    loop {
+        let stop = line_stop(text, at)
+        let more = if deeper && stop > at { step.len() } else { 0 }
+        let less: u64 = 0
+        while !deeper && less < step.len() && at + less < stop && is_space(text.byte(at + less)) { less += if text.byte(at + less) == '\t' { step.len() } else { 1 } }
+        let cut = std.num.min(less, if stop > at && text.byte(at) == '\t' { 1 } else { less })
+        if more > 0 { out.push(step) }
+        out.push(text[at + cut..stop])
+        for (k, was) in [(0u64, anchor), (1u64, caret)] { if was > at { ends[k] = ends[k] + more - std.num.min(cut, was - at) } }
+        // A selection that ends where a line starts doesn't have that line in it.
+        if stop + 1 >= last || stop == text.len() { out.push(text[stop..]); return (out, ends[0], ends[1]) }
+        out.push("\n")
+        at = stop + 1
+    }
+}
+
+/// Backspace after nothing but spaces takes a whole level off.
+pub fn spaces_back(text: str, caret: u64) -> u64 {
+    let from = line_start(text, caret)
+    let column = caret - from
+    let step = step_of(text)
+    if column == 0 || step == "\t" { return 1 }
+    for k in from..caret { if text.byte(k) != ' ' { return 1 } }
+    (column - 1) % step.len() + 1
+}
+
+// Languages
+
+/// What you can pick from, and how each is written after the ```.
+pub const LANGUAGES: [(str, str); 25] = [
+    ("Bash", "sh"), ("Blood", "blood"), ("C", "c"), ("C++", "cpp"), ("C#", "cs"), ("CSS", "css"), ("Diff", "diff"), ("Go", "go"), ("HTML", "html")
+    ("Java", "java"), ("JavaScript", "js"), ("JSON", "json"), ("Kotlin", "kotlin"), ("Markdown", "md"), ("PHP", "php")
+    ("Python", "py"), ("Ruby", "ruby"), ("Rust", "rust"), ("SQL", "sql"), ("Swift", "swift"), ("TOML", "toml"), ("TypeScript", "ts"), ("YAML", "yaml")
+    ("Zig", "zig"), ("No language", "")
+]
+
+/// "js" in "js title=main.js", and in "{.js}".
+pub fn language_of(info: str) -> str {
+    let word = std.text.split(info.trim(), " ")[0].clone()
+    std.text.lower(word).replace("{", "").replace("}", "").replace(".", "")
+}
+
+/// Which of the languages that `syntax` knows is closest. Most look enough like another one for their
+/// comments, strings and numbers to come out right.
+fn lexer_for(language: str) -> str {
+    match language {
+        "go" | "java" | "kotlin" | "kt" | "swift" | "dart" | "scala" | "php" | "cs" | "csharp" | "c#" | "groovy" => "ts"
+        "zig" => "rust"
+        "css" | "scss" | "less" | "glsl" | "hlsl" | "wgsl" | "metal" | "cuda" | "proto" => "c"
+        "yaml" | "yml" | "toml" | "ini" | "conf" | "ruby" | "rb" | "elixir" | "ex" | "nim" | "r" | "julia" | "jl" => "python"
+        "dockerfile" | "docker" | "make" | "makefile" | "console" | "terminal" | "nix" | "perl" => "sh"
+        _ => language.clone()
+    }
+}
+
+/// How code looks. Nothing in it means anything to Markdown, but every word gets a colour.
+pub fn read_code(text: str, info: str) -> Inline {
+    let out = Inline {}
+    let lexer = syntax.start(lexer_for(language_of(info)))
+    let from: u64 = 0
+    for line in std.text.split(text, "\n") {
+        let spans: Vec<syntax.Span> = []
+        syntax.lex_line(mut lexer, line, mut spans)
+        for s in spans { out.add(from + s.start, from + s.end, s.tone) }
+        // A line break belongs to the line it ends.
+        let end = std.num.min(from + line.len() + 1, text.len())
+        out.add(from + line.len(), end, .Plain)
+        from = end
+    }
+    out
+}
+
+/// Adds a stretch of code, which joins the one before if they look the same.
+fn Inline.add(mut o: Inline, from: u64, to: u64, tone: syntax.Tone) {
+    let n = o.pieces.len()
+    let tone: syntax.Tone = if tone is .Space { if n > 0 { o.pieces[n - 1].look.tone } else { .Plain } } else { tone }
+    if n > 0 && o.pieces[n - 1].look.tone == tone { o.pieces[n - 1].to = to } else { o.put(from, to, Look { code: true, tone }) }
+}

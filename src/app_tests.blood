@@ -197,9 +197,9 @@ fn Bench.wrong(b: Bench, typed: bool) -> str {
     let a = b.stage.app
     let o = a.outline
     if o.at >= o.rows.len() { return "the current row is there" }
-    for r in o.rows { if r.text.contains("\n") { return "a row is one line" } }
-    // The field shows a tab as a space.
-    if a.field.value != std.text.replace(o.rows[o.at].text, "\t", " ") { return "the text field and the outline agree: ${a.field.value} / ${o.rows[o.at].text}" }
+    for r in o.rows { if r.text.contains("\n") && !r.is_code() { return "a row is one line" } }
+    // The field shows a tab as a space, except in code.
+    if a.field.value != (if o.rows[o.at].is_code() { o.rows[o.at].text.clone() } else { std.text.replace(o.rows[o.at].text, "\t", " ") }) { return "the text field and the outline agree: ${a.field.value} / ${o.rows[o.at].text}" }
     if !o.selecting() && a.field.selection.caret != o.caret { return "the carets agree: ${a.field.selection.caret} / ${o.caret}" }
     // The sidebar's menu has the keyboard while it's open.
     if a.palette is .None && a.sidebar.menu is .None && b.scene.focused() != field_id() { return "the keyboard is in the page" }
@@ -255,8 +255,8 @@ fn Bench.lost(b: Bench, w: Words) -> str needs { std.sys.Fs } fails { std.sys.Io
 
 const SOME_NAMES: [str; 7] = ["Plan", "Ideas", "Work/Plan", "Work/Old/Ideas", "Café", "Ideas (my copy)", "Plan (my copy)"]
 const SOME_FOLDERS: [str; 3] = ["Work", "Work/Old", "Home"]
-const SOME_TEXT: [str; 24] = [
-    " ", "a", "é", "👩‍👩‍👧 ", "日本語", "[[", "[[Plan]]", "[[Plan|the plan]] ", "]]", "#tag ", "![](", "![](a.png)", "- ", "1. ", "[] ", "**", "`", "```", "---", "> "
+const SOME_TEXT: [str; 26] = [
+    " ", "a", "é", "👩‍👩‍👧 ", "日本語", "[[", "[[Plan]]", "[[Plan|the plan]] ", "]]", "#tag ", "![](", "![](a.png)", "- ", "1. ", "[] ", "**", "`", "```", "```js", "```mermaid", "---", "> "
     "# ", "https://a.b/c ", "e\u{301}", "a rather long bit of text that goes on for long enough to need a second line in most windows, and then some "
 ]
 
@@ -290,7 +290,8 @@ fn other_app(mut w: Words, mut random: std.Tape) needs { std.sys.Fs } fails { st
         let name = pick_of(mut random, SOME_NAMES)
         if std.sys.Fs.exists("$HOME/$name.md")? { return }
         let word = w.new("t")
-        put(name, "- $word\n- [[Plan]] and [[Ideas#$word]]\n\t- more\n")?
+        let code = ["", "- ```js\n  let a = [\n    1\n  ]\n  ```\n", "```mermaid\nflowchart LR\n  a --> b\n```\n"][random.pick(3)].clone()
+        put(name, "- $word\n- [[Plan]] and [[Ideas#$word]]\n\t- more\n$code")?
         w.alive.push(word)
         return
     }
@@ -1149,6 +1150,121 @@ test "Page Down and Page Up look further without moving the caret" {
         assert b.stage.app.scroll == once
         b.say("!")
         assert b.stage.app.scroll == 0.0 && b.here() == "row 0!"
+    }
+}
+
+test "writing code" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Enter)
+        b.say("```js")
+        b.key(.Enter)
+        b.say("if (a) {")
+        b.key(.Enter); b.key(.Tab)
+        b.say("[[b]] **c**")
+        b.key(.Enter); b.key(.Tab, ui.Mods { shift: true })
+        b.say("}")
+        // No link is suggested, and nothing is made bold.
+        assert b.stage.app.suggest is .None
+        b.cmd('b')
+        b.wait(400)
+        assert says("Plan") == "- a\n- ```js\n  if (a) {\n    [[b]] **c**\n  }\n  ```\n"
+        // Cmd-Left is the start of this line, and Backspace there joins it to the one above.
+        b.key(.Up); b.key(.Left, ui.Mods { cmd: true }); b.key(.Backspace, ui.Mods { cmd: true })
+        assert b.here() == "if (a) {  [[b]] **c**\n}"
+        b.cmd('z')
+        // Out of it, to go on with the outline.
+        b.key(.Enter, ui.Mods { cmd: true })
+        b.say("d")
+        b.wait(400)
+        assert says("Plan") == "- a\n- ```js\n  if (a) {\n    [[b]] **c**\n  }\n  ```\n- d\n"
+        b.key(.Up); b.key(.Down)
+        assert b.here() == "d"
+    }
+}
+
+test "at either end of a note, the arrows lead out of the code" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "```\na\nb\n```\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Down)
+        assert b.stage.app.outline.rows.len() == 2 && b.here() == ""
+        b.say("after")
+        b.key(.Up); b.key(.Up); b.key(.Left, ui.Mods { cmd: true })
+        assert b.here() == "a\nb" && b.stage.app.outline.caret == 0
+        b.key(.Up)
+        b.say("before")
+        assert b.rows() == "before\n```\na\nb\n```\nafter\n"
+    }
+}
+
+test "pasting into code, and copying out of it" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- ```py\n  a\n  z\n  ```\n- b\n")?
+        let b = Bench.open("Plan")?
+        b.stage.app.outline.go(0, 1)
+        b.give(.Blur)
+        b.stage.app.sync()
+        b.give(.Paste { text: "\r\n- [ ] x\r\n\ty" })
+        assert b.here() == "a\n- [ ] x\n\ty\nz" && b.stage.app.outline.rows.len() == 2
+        // The corner copies all of it, and says so until the mouse goes somewhere else.
+        let (copy, language) = b.stage.app.page.corner(b.stage.app.page.rows[0])
+        let (left, y) = (b.stage.app.page_x(), STRIP + b.stage.app.page.rows[0].y + 12.0)
+        b.click(left + copy + 3.0, y)
+        assert b.clip == "a\n- [ ] x\n\ty\nz" && b.stage.app.copied_code == .Some(b.stage.app.outline.rows[0].id)
+        b.send(.Move { x: 600.0, y: 600.0 })
+        assert b.stage.app.copied_code is .None
+        // Next to it is the language, which is a choice from a list.
+        b.click(left + language + 3.0, y)
+        assert b.stage.app.palette is .Some(_)
+        b.say("rust")
+        b.key(.Enter)
+        assert b.rows() == "- ```rust\n  a\n  - [ ] x\n  \ty\n  z\n  ```\n- b\n" && b.stage.app.palette is .None
+        // The whole row is copied with its marks, so it's a block of code wherever it goes.
+        b.key(.Escape); b.cmd('c'); b.key(.Down); b.cmd('v')
+        assert b.stage.app.outline.rows.len() == 3 && b.stage.app.outline.rows[2].is_code()
+    }
+}
+
+test "clicking around in code" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- ```\n  one two\n  three\n  ```\n")?
+        let b = Bench.open("Plan")?
+        let (x, y) = b.at_text(1, 5)
+        b.click(x, y)
+        assert b.stage.app.outline.at == 1 && b.stage.app.outline.caret == 5
+        // Three clicks select the line.
+        for _ in 0..2u64 { b.now += 100_000_000; b.send(.Tick { now_ns: b.now }); b.send(.Down { x, y }); b.send(.Up { x, y }) }
+        assert b.stage.app.field.selected() == "one two"
+        b.drag(b.at_text(1, 4), b.at_text(1, 10))
+        assert b.stage.app.field.selected() == "two\nth"
+        b.say("X")
+        assert b.here() == "one Xree"
+    }
+}
+
+test "searching goes to the line in the code" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- ```\n  one\n  needle\n  ```\n")?
+        put("Other", "")?
+        let b = Bench.open("Other")?
+        b.cmd('k')
+        b.say("needle")
+        b.key(.Enter)
+        assert b.stage.app.name == "Plan" && b.stage.app.outline.at == 1 && b.stage.app.outline.caret == 4
+    }
+}
+
+test "the palette makes code out of rows, and rows out of code" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- b\n")?
+        let b = Bench.open("Plan")?
+        b.cmd('a'); b.cmd('a'); b.cmd('a')
+        b.run(.CodeBlock)
+        assert b.rows() == "- ```\n  a\n  b\n  ```\n"
+        b.run(.CodeBlock)
+        assert b.rows() == "- a\n- b\n"
     }
 }
 

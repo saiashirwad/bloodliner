@@ -108,6 +108,8 @@ pub struct App {
     hover: Spot = .Nothing
     hold: Hold = .Nothing
     landing: Option<Landing> = .None
+    /// The block of code you just copied, by id, until the mouse goes somewhere else.
+    copied_code: Option<u64> = .None
     /// Where Up and Down aim, so passing a short row doesn't lose your place.
     aim: Option<f32> = .None
     sidebar: Sidebar = Sidebar {}
@@ -509,6 +511,7 @@ fn App.box_act(mut a: App, act: PaletteAct) needs { World } {
         .Create(name) => a.open(name)
         .CreateFolder(name) => try { a.library.add_folder(name)? } catch { std.sys.IoError { kind, .. } => a.problem = "Couldn't make that folder: $kind" }
         .Rename { from, to, folder } => a.rename(from, to, folder)
+        .Language { name } => { let i = a.outline.at; a.outline.set_language(i, name); a.sync() }
     }
 }
 
@@ -528,8 +531,10 @@ fn App.ask_for(mut a: App, words: str) {
 }
 
 fn App.go_to_line(mut a: App, line: u64) {
-    let i = std.num.min(row_of_line(a.seen(), line), a.outline.rows.len() - 1)
+    let (row, start) = row_of_line(a.seen(), line)
+    let i = std.num.min(row, a.outline.rows.len() - 1)
     a.outline.show(i)
+    if a.outline.rows[i].is_code() { a.outline.go(i, start) }
     a.sync()
 }
 
@@ -559,7 +564,8 @@ pub fn App.run(mut a: App, command: Command) needs { World } {
         .ZoomOut => { a.outline.zoom_out(); a.sync() }
         .FoldAll => { a.outline.fold_all(true); a.sync() }
         .UnfoldAll => { a.outline.fold_all(false); a.sync() }
-        .Task => { a.outline.cycle_task(); a.sync_marks() }
+        // Code can't be a task, so there it's the way out.
+        .Task => if a.in_code() { a.outline.leave_code(true); a.sync() } else { a.outline.cycle_task(); a.sync_marks() }
         .Bullet => { a.outline.set_mark(.Bullet); a.sync_marks() }
         .Number => { a.outline.set_mark(.Number { from: 1, step: 1 }); a.sync_marks() }
         .Plain => { a.outline.set_mark(.Plain); a.sync_marks() }
@@ -568,6 +574,8 @@ pub fn App.run(mut a: App, command: Command) needs { World } {
         .Code => a.mark_text("`")
         .Strike => a.mark_text("~~")
         .Highlight => a.mark_text("==")
+        .CodeBlock => { a.outline.toggle_code(""); a.sync() }
+        .Language => if a.row().is_code() { a.ask(.Language) }
         .Undo => { a.outline.undo(); a.sync() }
         .Redo => { a.outline.redo(); a.sync() }
     }
@@ -581,13 +589,19 @@ fn App.today(mut a: App) needs { World } {
 }
 
 fn App.mark_text(mut a: App, mark: str) {
-    if a.outline.selecting() { return }
+    if a.outline.selecting() || a.row().is_code() { return }
     let sel = a.field.selection
     let (text, from, to) = toggle_mark(a.field.value, sel.start(), sel.end(), mark)
-    a.outline.type_text(text, to, true)
+    a.put_text(text, from, to)
+}
+
+/// Changes all of the row's text at once, and what's selected in it.
+fn App.put_text(mut a: App, move text: str, anchor: u64, caret: u64) {
+    a.outline.type_text(move text, caret, true)
     a.sync()
-    a.field.select(from, to)
+    a.field.select(anchor, caret)
     a.outline.caret = a.field.selection.caret
+    a.outline.typing = false
     a.follow()
 }
 
@@ -596,6 +610,7 @@ fn App.mark_text(mut a: App, mark: str) {
 fn App.follow_link_at_caret(mut a: App) needs { World } {
     let text = a.row().text.clone()
     let at = a.outline.caret
+    if a.row().is_code() { return }
     for l in read_inline(text, .None).links { if at >= l.from && at <= l.to { let to = l.target.clone(); a.follow_link(to); return } }
 }
 
@@ -633,7 +648,7 @@ fn App.go_to_heading(mut a: App, link: str) {
     let want = link[cut + 1..].trim()
     for i in 0..a.outline.rows.len() {
         let text = a.outline.rows[i].text
-        if read_inline(text, .None).heading > 0 && std.text.eq_fold(plain_text(text).trim(), want) { a.outline.show(i); a.sync(); return }
+        if !a.outline.rows[i].is_code() && read_inline(text, .None).heading > 0 && std.text.eq_fold(plain_text(text).trim(), want) { a.outline.show(i); a.sync(); return }
     }
 }
 
@@ -646,6 +661,7 @@ fn App.press(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { World } {
     a.suggest = .None
     let aim = a.aim
     a.aim = .None
+    if a.in_code() && a.press_code(key, mods) { return }
     if Command.from_key(key, mods) is .Some(command) { a.run(command); return }
     // What's selected stays selected, because that's what gets pasted over.
     if key is .Char(ch) && ch == 'v' && mods.cmd { a.errand = .Some(.Paste); return }
@@ -655,6 +671,46 @@ fn App.press(mut a: App, key: ui.KeyIn, mods: ui.Mods) needs { World } {
     else if a.outline.selecting() { a.press_rows(key, mods); a.sync() }
     else if (key is .Up | .Down) && !mods.cmd && !mods.opt { a.press_line(key is .Down, mods.shift, aim) }
     else { a.press_row(key, mods) }
+}
+
+fn App.in_code(a: App) -> bool { a.row().is_code() && !a.outline.selecting() }
+
+/// Keys that mean something else in code. Answers whether this was one of them.
+fn App.press_code(mut a: App, key: ui.KeyIn, mods: ui.Mods) -> bool {
+    let plain = mods == ui.Mods {}
+    let sel = a.field.selection
+    let text = a.field.value.clone()
+    let here = a.outline.at
+    match key {
+        .Tab => { let (new, from, to) = shift_lines(text, sel.anchor, sel.caret, !mods.shift); if new != text { a.put_text(new, from, to) }; return true }
+        .Backspace if plain && sel.empty() && sel.caret > 0 && spaces_back(text, sel.caret) > 1 => {
+            let to = sel.caret - spaces_back(text, sel.caret)
+            a.put_text("${text[0..to]}${text[sel.caret..]}", to, to)
+            return true
+        }
+        // At either end of a note, this is how you get out of the code.
+        .Down if plain && sel.caret == text.len() && a.outline.below(here) is .None => { a.outline.leave_code(true); a.sync(); return true }
+        .Up if plain && sel.caret == 0 && a.outline.above(here) is .None => { a.outline.leave_code(false); a.sync(); return true }
+        _ => {}
+    }
+    // The start and end of the line, not of all the code.
+    match ui.edit_key(key, mods) {
+        .Move { unit: .Line, right, extend } => { let to = line_edge(text, sel.caret, right); a.field.select(if extend { sel.anchor } else { to }, to) }
+        .Delete { unit: .Line, right } if sel.empty() => {
+            let to = line_edge(text, sel.caret, right)
+            // Already there, so it's the line break that goes.
+            if to == sel.caret && right { to = std.num.min(to + 1, text.len()) } else if to == sel.caret { to -= std.num.min(to, 1) }
+            let (from, to) = (std.num.min(to, sel.caret), std.num.max(to, sel.caret))
+            if from == to { return true }
+            a.put_text("${text[0..from]}${text[to..]}", from, from)
+            return true
+        }
+        _ => return false
+    }
+    a.outline.caret = a.field.selection.caret
+    a.outline.typing = false
+    a.follow()
+    true
 }
 
 /// Keys that do the same thing whether you're typing or have rows selected.
@@ -747,7 +803,7 @@ fn App.press_row(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
             }
             a.take_text(was, false)
             // Taking back a letter of a [[link can make more notes fit.
-            if key is .Backspace && a.field.value != was { a.suggest = suggest(a.library, a.name, a.field.value, a.outline.caret) }
+            if key is .Backspace && a.field.value != was { a.suggest_link() }
             a.follow()
             return
         }
@@ -787,10 +843,13 @@ fn App.type_change(mut a: App, change: ui.FieldChange) needs { World } {
         a.outline.autoformat()
         if a.outline.rev != before { a.sync() }
     }
-    a.suggest = suggest(a.library, a.name, a.field.value, a.outline.caret)
+    a.suggest_link()
     if a.field.value.contains("![") { a.measure_pictures() }
     a.follow()
 }
+
+/// Lists the notes that fit, if the caret is in a [[link.
+fn App.suggest_link(mut a: App) { a.suggest = if a.row().is_code() { .None } else { suggest(a.library, a.name, a.field.value, a.outline.caret) } }
 
 /// Moves through the notes that fit the [[link you're typing, or puts the chosen one in.
 fn App.pick(mut a: App, msg: SuggestMsg) {
@@ -819,6 +878,12 @@ fn App.paste(mut a: App, from: str) {
     // Some apps end lines the old Mac way or the Windows way.
     let text = std.text.replace(std.text.replace(from, "\r\n", "\n"), "\r", "\n")
     if text.len() == 0 { return }
+    if a.in_code() {
+        let sel = a.field.selection
+        let end = sel.start() + text.len()
+        a.put_text("${a.field.value[0..sel.start()]}$text${a.field.value[sel.end()..]}", end, end)
+        return
+    }
     let lines: u64 = 0
     for l in split_lines(text) { if l.trim().len() > 0 { lines += 1 } }
     let selecting = a.outline.selecting()
@@ -872,7 +937,7 @@ fn App.put_in(mut a: App, links: Vec<str>) needs { World } {
 fn App.measure_pictures(mut a: App) needs { World } {
     let files: Vec<str> = []
     for r in a.outline.rows {
-        if !r.text.contains("](") || !r.text.contains("![") { continue }
+        if r.is_code() || !r.text.contains("](") || !r.text.contains("![") { continue }
         for place in pictures_in(r.text, read_inline(r.text, .None)) { if picture_file(a.library.root, a.name, place) is .Some(f) && !files.contains(f) { files.push(move f) } }
     }
     if files.len() > 0 && a.pictures.measure(files) { a.lay_out() }
@@ -910,6 +975,8 @@ fn App.press_mouse(mut a: App, x: f32, y: f32, mods: ui.Mods, ns: u64) needs { W
         .Bullet { .. } | .Picture { .. } => a.hold = .Press(spot)
         .Arrow(i) => { a.outline.toggle_fold(i); a.sync() }
         .Check(i) => { a.outline.check(i); a.lay_out() }
+        .Language(i) => { let end = a.outline.rows[i].text.len(); if i != a.outline.at || a.outline.selecting() { a.outline.go(i, end); a.sync() }; a.ask(.Language) }
+        .Copy(i) => { a.copy_text(a.outline.rows[i].text.clone()); a.copied_code = .Some(a.outline.rows[i].id) }
         .Title => a.run(.Rename)
         .Crumb(n) => { let id = a.page.crumbs[n].id; a.outline.zoom_to(id); a.sync() }
         .Mention(n) => { let (name, line) = (a.mentions[n].name.clone(), a.mentions[n].line); a.open(name); a.go_to_line(line) }
@@ -941,6 +1008,8 @@ fn App.press_text(mut a: App, i: u64, at: u64, x: f32, shift: bool, ns: u64) {
     }
     if i != a.outline.at || a.outline.selecting() { a.outline.go(i, at); a.sync() }
     a.field.press(at, x, shift, ns)
+    // Three clicks select a line, and code has more than one.
+    if a.row().is_code() && a.field.pointer.clicks == 3 { let text = a.field.value.clone(); a.field.select(line_start(text, at), line_stop(text, at)) }
     a.outline.caret = a.field.selection.caret
     a.outline.typing = false
     a.hold = .Text
@@ -1040,7 +1109,10 @@ fn App.let_go(mut a: App) {
     a.follow()
 }
 
-fn App.look_under(mut a: App) { a.hover = if a.x < 0.0 { .Nothing } else { a.page.hit(a.outline, a.x, a.y + a.scroll) } }
+fn App.look_under(mut a: App) {
+    a.hover = if a.x < 0.0 { .Nothing } else { a.page.hit(a.outline, a.x, a.y + a.scroll) }
+    if !(a.hover is .Copy(_)) { a.copied_code = .None }
+}
 
 /// A hand over what can be clicked, and an I-beam over text.
 pub fn App.cursor(a: App) -> ui.PointerCursor {
@@ -1066,6 +1138,8 @@ fn App.sync(mut a: App) {
     let text = a.row().text.clone()
     let caret = a.outline.caret
     a.field.set(text)
+    // It's made for a single line, but it keeps the line breaks of code once they're in there.
+    if a.row().is_code() { a.field.value = text.clone() }
     // The field has no odd line breaks, so it can be shorter, and then the caret would be somewhere
     // else in each.
     if a.field.value.len() != text.len() { let i = a.outline.at; a.outline.rows[i].text = a.field.value.clone() }

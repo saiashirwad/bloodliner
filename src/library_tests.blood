@@ -97,11 +97,14 @@ fn check_links(was: Vec<(str, str)>, now: Vec<(str, str)>) needs { std.test.Asse
 
 fn without_links(text: str) -> str {
     let out: str = ""
-    let fenced = false
+    let code = code_lines(text)
+    let n: u64 = 0
     for line in split_lines(text) {
-        if is_fence(line) { fenced = !fenced }
         let at: u64 = 0
-        if !fenced { for l in read_inline(line, .None).links { out.push(line[at..l.place.from]); at = l.place.to } }
+        let plain = true
+        for (first, end) in code { if n >= first && n < end { plain = false } }
+        n += 1
+        if plain { for l in read_inline(line, .None).links { out.push(line[at..l.place.from]); at = l.place.to } }
         out.push(line[at..])
         out.push("\n")
     }

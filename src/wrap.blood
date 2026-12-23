@@ -40,6 +40,14 @@ pub fn flow(text: str, pieces: Vec<Piece>, widths: Widths, size: f32, width: f32
     let ink: f32 = 0.0
     let i: u64 = 0
     while i < g.len() {
+        if g[i].c == '\n' && !g[i].hidden {
+            f.lines.push(ink)
+            f.stops.push(Stop { at: g[i].to, line: f.lines.len(), x: 0.0 })
+            x = 0.0
+            ink = 0.0
+            i += 1
+            continue
+        }
         let end = word_end(g, i)
         let word: f32 = 0.0
         for k in i..end { if !g[k].hidden { word += g[k].w } }
@@ -60,6 +68,8 @@ pub fn flow(text: str, pieces: Vec<Piece>, widths: Widths, size: f32, width: f32
 
 fn glyphs(text: str, pieces: Vec<Piece>, widths: Widths, size: f32) -> Vec<Glyph> {
     let out: Vec<Glyph> = Vec.with_capacity(text.len())
+    // How many letters into its line each one is, for tabs.
+    let column: u64 = 0
     for p in pieces {
         let k = p.from
         while k < p.to {
@@ -67,13 +77,18 @@ fn glyphs(text: str, pieces: Vec<Piece>, widths: Widths, size: f32) -> Vec<Glyph
             let easy = b < 0x80 && (k + 1 >= text.len() || text.byte(k + 1) < 0x80)
             let to = if easy { k + 1 } else { std.num.min(text.next_grapheme(k), p.to) }
             let c: u32 = if b < 0x80 { b.to_u32() } else { std.text.decode_char(text, k).c }
-            let w = size * (if easy { widths.letter } else { widths.of(text[k..to]) })
+            // A tab goes to the next multiple of four, and a line break is no wider than nothing.
+            let letters: u64 = if b == '\t' { TAB - column % TAB } else if b == '\n' { 0 } else { 1 }
+            column = if b == '\n' { 0 } else { column + letters }
+            let w = size * (if easy { letters.to_f32() * widths.letter } else { widths.of(text[k..to]) })
             out.push(Glyph { at: k, to, c, w, look: p.look, hidden: p.hidden, emoji: !easy && is_emoji(text[k..to]) })
             k = to
         }
     }
     out
 }
+
+const TAB: u64 = 4
 
 /// Where the word starting at `i` ends: just after the last letter before a line may end.
 fn word_end(g: Vec<Glyph>, i: u64) -> u64 {
@@ -86,7 +101,7 @@ fn word_end(g: Vec<Glyph>, i: u64) -> u64 {
             if !g[next].hidden { spaced = true }
             next += 1
         }
-        if next == g.len() || can_break(g[k].c, g[next].c, spaced) { return k + 1 }
+        if next == g.len() || g[next].c == '\n' || can_break(g[k].c, g[next].c, spaced) { return k + 1 }
         k = next
     }
     k
@@ -95,7 +110,9 @@ fn word_end(g: Vec<Glyph>, i: u64) -> u64 {
 /// Puts a letter on the current line. Hidden ones take up no room, but the caret can still be there.
 fn Flow.put(mut f: Flow, g: Glyph, mut x: f32, width: f32) {
     let line = f.lines.len()
-    if !g.hidden {
+    // There's nothing to draw for a tab. What comes after it starts a new run.
+    if !g.hidden && g.c == '\t' { x += g.w }
+    else if !g.hidden {
         let n = f.runs.len()
         if !g.emoji && n > 0 && !f.runs[n - 1].emoji && f.runs[n - 1].line == line && f.runs[n - 1].to == g.at && f.runs[n - 1].look == g.look {
             f.runs[n - 1].to = g.to

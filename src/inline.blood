@@ -15,6 +15,8 @@ pub struct Look {
     tag: bool = false
     /// The Markdown characters themselves, while they're showing.
     mark: bool = false
+    /// What a word in a block of code is, which decides its colour.
+    tone: syntax.Tone = .Plain
 }
 
 /// A stretch of text that looks the same from end to end.
@@ -40,13 +42,6 @@ pub struct Inline {
     quote: bool = false
     /// A line across the page: "---" on its own.
     rule: bool = false
-}
-
-/// A line of code: nothing in it means anything.
-pub fn read_code(text: str) -> Inline {
-    let out = Inline {}
-    out.put(0, text.len(), Look { code: true })
-    out
 }
 
 /// Whatever touches `near` shows its marks.

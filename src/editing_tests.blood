@@ -28,9 +28,29 @@ fn some_file(mut random: std.Tape) -> str {
         out.push(STARTS[random.pick(9)])
         out.push(scrap(mut random))
         out.push(if returns { "\r\n" } else { "\n" })
+        if random.pick(6) == 0 { some_code(mut out, indent, returns, mut random) }
     }
     if random.pick(4) == 0 { out = out.trim_end() }
     out
+}
+
+/// A block of code, more or less the way people write them. Now and then the end is missing, or a line
+/// isn't as far in as it should be.
+fn some_code(mut out: str, indent: str, returns: bool, mut random: std.Tape) {
+    let end = if returns { "\r\n" } else { "\n" }
+    let space = "${std.text.repeat(indent, random.pick(4))}${std.text.repeat(" ", random.pick(4))}"
+    let fence = ["```", "```", "```", "````", "~~~"][random.pick(5)].clone()
+    let start = ["", "", "- ", "1. ", "- [ ] "][random.pick(5)].clone()
+    let inner = "$space${std.text.repeat(" ", start.len())}"
+    out.push("$space$start$fence${["", "js", "mermaid", " py  x=1 "][random.pick(4)]}$end")
+    for _ in 0..random.pick(5) {
+        if random.pick(8) == 0 { out.push(end); continue }
+        out.push(if random.pick(12) == 0 { "" } else { inner })
+        out.push(["", "  ", "\t", "    "][random.pick(4)])
+        out.push(scrap(mut random))
+        out.push(end)
+    }
+    if random.pick(5) > 0 { out.push("$inner$fence${["", "", " ", "`"][random.pick(4)]}$end") }
 }
 
 fn stop_in(text: str, mut random: std.Tape) -> u64 {
@@ -55,7 +75,7 @@ fn act(mut o: Outline, mut random: std.Tape) -> str {
     let i = random.pick(o.rows.len())
     let down = random.bool()
     // What you do to text, you do without rows selected.
-    let n = random.pick(38)
+    let n = random.pick(43)
     if n < 14 && o.selecting() { o.toggle_select() }
     match n {
         0 | 1 | 2 | 3 => {
@@ -99,6 +119,10 @@ fn act(mut o: Outline, mut random: std.Tape) -> str {
         34 => { match random.pick(4) { 0 => o.zoom_in(), 1 => o.zoom_out(), 2 => o.zoom_to(.Some(i)), _ => o.zoom_to(.None) }; "zoom $i" }
         35 => { o.reach(down); "reach $down" }
         36 => { o.undo(); "undo" }
+        37 | 38 => { o.toggle_code(if down { "" } else { "js" }); "toggle_code" }
+        39 => { if o.selecting() { return "nothing" }; o.leave_code(down); "leave_code" }
+        40 => { o.set_language(i, "py"); "set_language $i" }
+        41 => { if o.selecting() { return "nothing" }; let at = o.at; o.type_text("```${["", "js", " a b "][random.pick(3)]}", 3, true); o.go_end(at); o.split(); "open code" }
         _ => { o.redo(); "redo" }
     }
 }
@@ -114,7 +138,8 @@ fn wrong_with(o: Outline) -> str {
     if o.rows.len() == 0 || o.rows[0].depth != 0 { return "it doesn't start at the edge" }
     for i in 0..o.rows.len() {
         if i > 0 && o.rows[i].depth > o.rows[i - 1].holds() { return "row $i is inside nothing" }
-        if o.rows[i].plain() && !(o.rows[i].task is .None) { return "row $i is a task without a bullet" }
+        if (o.rows[i].plain() || o.rows[i].is_code()) && !(o.rows[i].task is .None) { return "row $i is a task without a box" }
+        if !o.rows[i].is_code() && o.rows[i].text.contains("\n") { return "row $i has more than one line" }
         for k in 0..i { if o.rows[k].id == o.rows[i].id { return "two rows are the same one" } }
     }
     let shown = o.visible()
@@ -127,12 +152,15 @@ fn wrong_with(o: Outline) -> str {
 
 fn all_text(o: Outline) -> str { std.text.join([r.text.clone() for r in o.rows], "") }
 
-/// How often each byte occurs, for edits that can put text in another order.
-fn bytes_in(o: Outline) -> Vec<u64> {
+/// How often each byte occurs, for edits that can put text in another order. With code around, spaces
+/// and line breaks come and go.
+fn bytes_in(o: Outline, spaces: bool) -> Vec<u64> {
     let out = Vec.filled(256, 0u64)
-    for r in o.rows { for i in 0..r.text.len() { out[r.text.byte(i).to_u64()] += 1 } }
+    for r in o.rows { for i in 0..r.text.len() { let b = r.text.byte(i); if spaces || !(is_space(b) || b == '\n') { out[b.to_u64()] += 1 } } }
     out
 }
+
+fn has_code(o: Outline) -> bool { for r in o.rows { if r.is_code() { return true } }; false }
 
 fn text_of(o: Outline, id: u64) -> Option<str> { if o.find(id) is .Some(i) { .Some(o.rows[i].text.clone()) } else { .None } }
 
@@ -141,7 +169,10 @@ fn is_one(words: str, word: str) -> bool { std.text.split(words, " ").contains(w
 /// What an edit did to rows it had no business with.
 fn harm_done(a: Outline, what: str, b: Outline) -> str {
     let word = std.text.split(what, " ")[0]
-    if is_one("split join join_next", word) && bytes_in(a) != bytes_in(b) { return "it lost something" }
+    let plain = !has_code(a) && !has_code(b)
+    // After ```, Enter takes those away and starts a block of code.
+    let opens = word == "split" && !a.rows[a.at].is_code() && b.rows[a.at].is_code()
+    if is_one("split join join_next toggle_code leave_code", word) && !opens && bytes_in(a, plain) != bytes_in(b, plain) { return "it lost something" }
     if is_one("indent outdent set_mark cycle_task check toggle_fold fold zoom select pick up reach", word) {
         if all_text(a) != all_text(b) { return "it changed what's written" }
     }
@@ -159,7 +190,7 @@ fn harm_done(a: Outline, what: str, b: Outline) -> str {
         for i in a.visible() {
             let same = a.rows[i].mark == b.rows[i].mark && a.rows[i].task == b.rows[i].task
             if (i < first || i > last) && !same { return "it changed a row that wasn't chosen" }
-            if i > first && i <= last && word == "cycle_task" && b.rows[i].task != b.rows[first].task { return "the tasks don't follow the first" }
+            if i > first && i <= last && word == "cycle_task" && !b.rows[i].is_code() && !b.rows[first].is_code() && b.rows[i].task != b.rows[first].task { return "the tasks don't follow the first" }
             if i > first && i <= last && word == "set_mark" && b.rows[i].mark != b.rows[first].mark && a.page() != .Some(first) { return "the marks don't follow the first" }
         }
     }
@@ -192,8 +223,9 @@ fn lost_by_saving(rows: Vec<Row>, format: Format) -> str {
     for i in 0..rows.len() {
         let a = rows[i]
         let b = back[i]
-        let blank = a.plain() && a.text.trim().len() == 0 && b.text.len() == 0
+        let blank = a.plain() && !a.is_code() && a.text.trim().len() == 0 && b.text.len() == 0
         if a.text != b.text && !blank { return "row $i: the text" }
+        if (a.code ?? "none").trim() != (b.code ?? "none") { return "row $i: the code" }
         if a.depth != b.depth { return "row $i: the depth" }
         if a.plain() != b.plain() || (a.mark is .Bullet) != (b.mark is .Bullet) || was[i] != now[i] { return "row $i: the mark" }
         if a.task != b.task { return "row $i: the task" }
@@ -211,7 +243,7 @@ fn drawn(o: Outline) -> str {
     let out = "caret ${o.caret} from ${o.from} zoom ${o.zoom}"
     for i in 0..o.rows.len() {
         let r = o.rows[i]
-        out.push("\n${if i == o.at { ">" } else { " " }}$i d${r.depth} ${r.mark} ${r.task}${if r.folded { " folded" } else { "" }} ${std.json.encode(r.text)}")
+        out.push("\n${if i == o.at { ">" } else { " " }}$i d${r.depth} ${r.mark} ${r.task}${if r.folded { " folded" } else { "" }}${if r.code is .Some(c) { " code:$c" } else { "" }} ${std.json.encode(r.text)}")
         if r.raw is .Some(raw) { out.push("   raw ${std.json.encode(raw)}") }
     }
     out

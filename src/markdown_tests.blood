@@ -147,8 +147,11 @@ test "text pasted from elsewhere keeps the dots in its sentences" {
 
 test "a line in a file leads to its row" {
     let text = "- a\n  collapsed:: true\n  - b\n"
-    assert [row_of_line(text, n) for n in 0..5u64] == [0, 0, 1, 1, 1]
-    assert row_of_line("- a\r\n- b", 1) == 1 && row_of_line("", 0) == 0
+    assert [row_of_line(text, n).0 for n in 0..5u64] == [0, 0, 1, 1, 1]
+    assert row_of_line("- a\r\n- b", 1) == (1, 0) && row_of_line("", 0) == (0, 0)
+    // In code it's also where the line starts.
+    let code = "- a\n  ```js\n  one\n    two\n\n  ```\n- b\n"
+    assert [row_of_line(code, n) for n in 0..8u64] == [(0, 0), (1, 0), (1, 0), (1, 4), (1, 10), (1, 10), (2, 0), (2, 0)]
 }
 
 /// Rows the way they look: how deep, what's in front, and the text.

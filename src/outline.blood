@@ -25,7 +25,7 @@ fn Mark.next(m: Mark) -> Mark {
     if m is .Number { from, step } && step == RESTART { .Number { from, step: 1 } } else { m }
 }
 
-/// One line of the outline. Its children are the deeper rows right below it.
+/// One row of the outline. Its children are the deeper rows right below it.
 @derive(Eq, Show)
 pub struct Row {
     id: u64
@@ -34,13 +34,22 @@ pub struct Row {
     mark: Mark = .Bullet
     task: Task = .None
     folded: bool = false
-    /// The line of the file it came from, which is written back as it was unless the row changes.
+    /// A block of code, and what the file says about it, such as "js". It's one row however long it is,
+    /// and the only kind that can have line breaks in its text.
+    code: Option<str> = .None
+    /// The line of the file it came from, which is written back as it was unless the row changes. For
+    /// code it's all of its lines.
     raw: Option<str> = .None
     /// The same for the line below it that says it's folded, if the file has one.
     fold_line: Option<str> = .None
 }
 
 pub fn Row.plain(r: Row) -> bool { r.mark is .Plain }
+
+pub fn Row.is_code(r: Row) -> bool { r.code is .Some(_) }
+
+/// Nothing in front of it and nothing in it.
+pub fn Row.blank(r: Row) -> bool { r.plain() && !r.is_code() && r.text.is_empty() }
 
 /// How deep the next row can be: inside this one, or next to it if nothing can go inside.
 pub fn Row.holds(r: Row) -> u64 { if r.plain() { r.depth } else { r.depth + 1 } }
@@ -344,14 +353,17 @@ pub fn Outline.redo(mut o: Outline) {
 // Editing one row
 
 /// The row's text after a keystroke. A run of typing is one undo step until `new_step`. A row is one
-/// line, so a line break in the text becomes a space.
+/// line, so a line break in the text becomes a space, except in code.
 pub fn Outline.type_text(mut o: Outline, move text: str, caret: u64, new_step: bool) {
     if !o.typing || new_step { o.remember() }
     let here = o.at
     // A blank line doesn't end a numbered list and words do, but typing them shouldn't renumber it.
-    let next: Option<u64> = if o.rows[here].plain() && o.rows[here].text.is_empty() != text.is_empty() { o.list_below(here) } else { .None }
+    let next: Option<u64> = if o.rows[here].plain() && !o.rows[here].is_code() && o.rows[here].text.is_empty() != text.is_empty() { o.list_below(here) } else { .None }
     let number = if next is .Some(k) { o.number_of(k) } else { 0 }
-    o.rows[here].text = if text.contains("\n") || text.contains("\r") { text.replace("\n", " ").replace("\r", " ") } else { move text }
+    if text.contains("\r") { text = text.replace("\r", if o.rows[here].is_code() { "" } else { " " }) }
+    if text.contains("\n") && !o.rows[here].is_code() { text = text.replace("\n", " ") }
+    let caret = std.num.min(caret, text.len())
+    o.rows[here].text = move text
     if next is .Some(k) && o.number_of(k) != number { o.rows[k].mark = .Number { from: number, step: RESTART } }
     o.caret = caret
     o.typing = true
@@ -362,7 +374,7 @@ pub fn Outline.type_text(mut o: Outline, move text: str, caret: u64, new_step: b
 fn Outline.list_below(o: Outline, i: u64) -> Option<u64> {
     for k in i + 1..o.rows.len() {
         if o.rows[k].mark is .Number { .. } { return .Some(k) }
-        if !o.rows[k].plain() || o.rows[k].text.len() > 0 { return .None }
+        if !o.rows[k].blank() { return .None }
     }
     .None
 }
@@ -376,8 +388,18 @@ fn Outline.number_of(o: Outline, i: u64) -> u64 {
 /// Enter. The text after the caret moves to a new row, which goes inside this one if this one has
 /// children showing. At the start of a row, the new row goes above. On an empty row it steps out
 /// instead: first it stops being a task, then it moves out a level, and in the end it's a bullet.
+/// After ``` it starts a block of code, and in one it's only a line break.
 pub fn Outline.split(mut o: Outline) {
     let here = o.at
+    if o.rows[here].is_code() { o.break_line(); return }
+    if o.caret == o.rows[here].text.len() && read_fence(o.rows[here].text) is .Some(f) {
+        o.remember()
+        o.rows[here].code = .Some(f.info.clone())
+        o.rows[here].text = ""
+        o.rows[here].task = .None
+        o.go(here, 0)
+        return
+    }
     let depth = o.rows[here].depth
     let mark = o.rows[here].mark
     let tasks = !(o.rows[here].task is .None)
@@ -405,19 +427,30 @@ pub fn Outline.split(mut o: Outline) {
     }
     let head = o.rows[here].text[0..o.caret].clone()
     let tail = o.rows[here].text[o.caret..].clone()
-    let inside = heading || (o.has_children(here) && !o.rows[here].folded)
-    let to = if inside { here + 1 } else { end }
-    let like: Mark = if !inside { mark } else if o.has_children(here) && !o.rows[to].plain() { o.rows[to].mark } else { .Bullet }
     o.rows[here].text = move head
-    o.insert(to, if inside { depth + 1 } else { depth }, move tail)
+    o.add_below(move tail)
+}
+
+/// Adds a row under the current one and goes there. It goes inside if there are children showing.
+fn Outline.add_below(mut o: Outline, move text: str) {
+    let here = o.at
+    let r = o.rows[here]
+    let (depth, mark, tasks) = (r.depth, r.mark, !(r.task is .None))
+    let inside = o.page() == .Some(here) || (o.has_children(here) && !r.folded)
+    let to = if inside { here + 1 } else { o.end_of(here) }
+    let like: Mark = if !inside { mark } else if o.has_children(here) && !o.rows[to].plain() { o.rows[to].mark } else { .Bullet }
+    o.insert(to, if inside { depth + 1 } else { depth }, move text)
     o.rows[to].mark = like.next()
     if tasks { o.rows[to].task = .Todo }
     o.go(to, 0)
 }
 
+// Joining rows
+
 /// Backspace at the start of a row. Its text joins the row above, and its children move up a level.
-/// If there's nothing in the row above, that one goes and this one stays just as it is.
-pub fn Outline.join(mut o: Outline) { let here = o.at; o.join_row(here) }
+/// If there's nothing in the row above, that one goes and this one stays just as it is. Code turns back
+/// into rows first.
+pub fn Outline.join(mut o: Outline) { let here = o.at; if o.rows[here].is_code() { o.open_code(here) } else { o.join_row(here) } }
 
 /// Delete at the end of a row: the same, with the row below.
 pub fn Outline.join_next(mut o: Outline) { if o.below(o.at) is .Some(i) { o.join_row(i) } }
@@ -441,8 +474,11 @@ fn Outline.join_row(mut o: Outline, gone: u64) {
             return
         }
     }
+    // Code can't go into a row that's only one line.
+    let code = o.rows[gone].is_code()
+    if code && !(to is .Some(i) && o.rows[i].is_code()) { return }
     o.remember()
-    let text = o.rows[gone].text.clone()
+    let text = if code { "\n${o.rows[gone].text}" } else { o.rows[gone].text.clone() }
     o.shift(gone + 1, end, false)
     let _ = o.rows.try_remove(gone)
     match to {
@@ -565,11 +601,13 @@ fn Outline.lift(mut o: Outline, first: u64, end: u64, to: u64, level: u64) {
 
 /// Cmd-Enter: nothing, then to do, then done. Selected rows all follow the first.
 pub fn Outline.cycle_task(mut o: Outline) {
-    o.remember()
     let start = o.from ?? o.at
-    let first = std.num.min(start, o.at)
-    let next: Task = match o.rows[first].task { .None => .Todo, .Todo => .Done, .Done => .None }
-    for i in o.visible() { if i >= first && i <= std.num.max(start, o.at) { o.rows[i].task = next; if o.rows[i].plain() { o.rows[i].mark = .Bullet } } }
+    // Code can't be a task.
+    let rows: Vec<u64> = [i for i in o.visible() if i >= std.num.min(start, o.at) && i <= std.num.max(start, o.at) && !o.rows[i].is_code()]
+    if rows.len() == 0 { return }
+    o.remember()
+    let next: Task = match o.rows[rows[0]].task { .None => .Todo, .Todo => .Done, .Done => .None }
+    for i in rows { o.rows[i].task = next; if o.rows[i].plain() { o.rows[i].mark = .Bullet } }
 }
 
 /// Gives the chosen rows bullets, numbers or neither. If they have that already, they go back to
@@ -603,6 +641,7 @@ pub fn Outline.set_mark(mut o: Outline, mark: Mark) {
 pub fn Outline.autoformat(mut o: Outline) {
     let here = o.at
     let r = o.rows[here]
+    if r.is_code() { return }
     let dash = !(r.mark is .Bullet) && (r.text.starts_with("- ") || r.text.starts_with("* "))
     let one = !(r.mark is .Number { .. }) && r.text.starts_with("1. ")
     let box = !r.plain() && (r.text.starts_with("[] ") || r.text.starts_with("[ ] ") || r.text.starts_with("[x] "))
@@ -617,9 +656,9 @@ pub fn Outline.autoformat(mut o: Outline) {
     o.caret = 0
 }
 
-/// Clicking a checkbox. Plain text doesn't have one.
+/// Clicking a checkbox. Plain text and code don't have one.
 pub fn Outline.check(mut o: Outline, i: u64) {
-    if o.rows[i].plain() { return }
+    if o.rows[i].plain() || o.rows[i].is_code() { return }
     o.remember()
     o.rows[i].task = if o.rows[i].task is .Done { .Todo } else { .Done }
 }
@@ -636,14 +675,14 @@ pub fn Outline.paste(mut o: Outline, move new: Vec<Row>) {
     if !o.selecting() && (heading || (o.has_children(here) && !o.rows[here].folded)) {
         depth = o.rows[here].depth + 1
         to = here + 1
-    } else if !o.selecting() && o.rows[here].text.len() == 0 && !o.has_children(here) {
+    } else if !o.selecting() && o.rows[here].text.len() == 0 && !o.rows[here].is_code() && !o.has_children(here) {
         let _ = o.rows.try_remove(here)
         to = here
     }
     let count = new.len()
     let bottom = o.rows.len()
     for r in new {
-        o.rows.push(Row { id: o.next_id, depth: depth + r.depth, text: r.text.clone(), mark: r.mark, task: r.task, folded: r.folded })
+        o.rows.push(Row { id: o.next_id, depth: depth + r.depth, text: r.text.clone(), mark: r.mark, task: r.task, folded: r.folded, code: r.code.clone() })
         o.next_id += 1
     }
     o.swap(to, bottom, bottom + count)

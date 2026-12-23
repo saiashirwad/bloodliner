@@ -204,3 +204,21 @@ test "a click finds the nearest place on its own line" {
     assert [f.nearest(0, x) for x in [0.0f32, 0.4, 0.6, 9.0]] == [0, 0, 1, 2] && [f.nearest(1, x) for x in [0.0f32, 1.2, 9.0]] == [3, 4, 5]
     assert f.find(3).line == 1 && f.find(3).x == 0.0 && f.find(99).at == 5
 }
+
+/// Code on its lines, with a dot for every letter's worth of space in front of each part.
+fn code_on(text: str, letters: f32) -> str {
+    let f = flow(text, read_code(text, "").pieces, Widths { letter: 1.0 }, 1.0, letters)
+    let out: Vec<str> = [("") for _ in f.lines]
+    for r in f.runs { while letters_in(out[r.line]).to_f32() < r.x { out[r.line].push(".") }; out[r.line].push(text[r.from..r.to]) }
+    std.text.join(out, "|")
+}
+
+test "code keeps its lines, and a tab goes to the next multiple of four" {
+    let cases = [
+        ("a\n\n  b\n", 9.0f32, "a||  b|"), ("\ta\n\t\tb\nab\tc\nabcd\te", 20.0, "....a|........b|ab..c|abcd....e"), ("one two\nthree", 5.0, "one |two|three"), ("\n", 5.0, "|"), ("  abcdef", 4.0, "  |abcd|ef")
+    ]
+    for (text, letters, want) in cases { let got = code_on(text, letters); if got != want { let _ = dbg("$got\n$want") }; assert got == want }
+    // The caret has a place before a line break and one after it.
+    let f = flow("ab\ncd", read_code("ab\ncd", "").pieces, Widths { letter: 1.0 }, 1.0, 9.0)
+    assert f.find(2) == Stop { at: 2, line: 0, x: 2.0 } && f.find(3) == Stop { at: 3, line: 1, x: 0.0 } && f.nearest(0, 9.0) == 2 && f.nearest(1, 0.0) == 3
+}

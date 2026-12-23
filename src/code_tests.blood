@@ -1,0 +1,168 @@
+/// Blocks of code: how they're read and written, and what it's like to type in one.
+namespace bloodliner
+
+/// Every row with its code marked, as in "1-{js|let a = 1}".
+fn with_code(rows: Vec<Row>) -> str {
+    let out: Vec<str> = []
+    for r in rows {
+        let mark = match r.mark { .Bullet => "-", .Number { .. } => "#", .Plain => "=" }
+        out.push("${r.depth}$mark${if r.code is .Some(info) { "{$info|${r.text.replace("\n", "/")}}" } else { r.text.clone() }}")
+    }
+    std.text.join(out, " ; ")
+}
+
+test "a block of code is one row, wherever it is" {
+    let cases = [
+        ("```js\nlet a = 1\n```\n", "0={js|let a = 1}"), ("a\n```\nb\n\n  c\n```\nd\n", "0=a ; 0={|b//  c} ; 0=d"), ("```\n```\n", "0={|}")
+        // Inside a row, its own indent isn't part of the code.
+        ("- a\n  ```js\n  b\n    c\n  ```\n- d\n", "0-a ; 1={js|b/  c} ; 0-d"), ("- a\n\t- b\n\t  ```\n\t  c\n\t\td\n\t  ```\n", "0-a ; 1-b ; 2={|c/  d}")
+        // The way Logseq does it: the code is what the bullet says.
+        ("- ```js\n  a\n  ```\n\t- b\n", "0-{js|a} ; 1-b"), ("1. ```\n   a\n   ```\n2. b\n", "0#{|a} ; 0#b"), ("-   ```\n    a\n    ```\n", "0-{|a}")
+        // Not far enough in, or further than it has to be.
+        ("1. a\n  ```\n  b\n  ```\n", "0#a ; 1={|b}"), ("   ```\n     a\n   ```\n", "0={|  a}"), ("  ```\n a\n   b\n  ```\n", "0={|a/ b}")
+        // Other characters, longer ones, and more after the language.
+        ("~~~ py x=1\n```\n~~~\n", "0={py x=1|```}"), ("````\n```\na\n```\n````\n", "0={|```/a/```}"), ("```\na\n`````\n", "0={|a}"), ("```\n    ```\n```\n", "0={|    ```}")
+        // None of this means anything in code.
+        ("```\n- a\n1. b\n- [ ] c\n  collapsed:: true\n# d\n```\n", "0={|- a/1. b/- [ ] c/  collapsed:: true/# d}")
+    ]
+    for (text, want) in cases { let got = with_code(read_note(text).rows); if got != want { let _ = dbg("${std.json.encode(text)}\n  $got\n  $want") }; assert got == want; assert resaved(text) == text }
+}
+
+test "a stray ``` hides nothing" {
+    let cases = [
+        ("```\na\n- b\n", "0=``` ; 0=a ; 0-b"), ("- a\n  ```js\n  b\n- c\n  ```\n  d\n  ```\n", "0-a ; 1=```js ; 1=b ; 0-c ; 1={|d}"), ("```a```\nb\n```\n", "0=```a``` ; 0=b ; 0=```")
+        // Four spaces are something else, and so is a task.
+        ("    ```\n    a\n    ```\n", "0=    ``` ; 0=    a ; 0=    ```"), ("- [ ] ```\n  a\n  ```\n", "0-``` ; 1=a ; 1=```"), ("``\na\n``\n", "0=`` ; 0=a ; 0=``"), ("\\```\na\n```\n", "0=``` ; 0=a ; 0=```")
+    ]
+    for (text, want) in cases { let got = with_code(read_note(text).rows); if got != want { let _ = dbg("${std.json.encode(text)}\n  $got\n  $want") }; assert got == want; assert resaved(text) == text }
+}
+
+test "a stray ``` stays text when something under it could end it" {
+    let note = read_note("- a\n  ```js\n  b\n")
+    note.rows.push(Row { id: 9, depth: 1, mark: .Plain, text: "x", code: .Some("") })
+    let saved = write_note(note.rows, note.format)
+    assert saved == "- a\n  \\```js\n  b\n  ```\n  x\n  ```\n" && with_code(read_note(saved).rows) == "0-a ; 1=```js ; 1=b ; 1={|x}"
+}
+
+test "changing code changes only the lines you changed" {
+    let cases = [
+        // Tabs, blank lines with spaces in them, Windows line endings and a fence of its own.
+        ("- a\n\t- b\n\t  ```js\n\t  one\n\t  \n\t\ttwo\n\t  ```\n", 2u64, "- a\n\t- b\n\t  ```js\n\t  one\n\t  \n\t  new\n\t\ttwo\n\t  ```\n"), ("~~~~ py\r\none\r\n   \r\ntwo\r\n~~~~~\r\n", 0, "~~~~ py\r\none\r\n   \r\nnew\r\ntwo\r\n~~~~~\r\n")
+        ("-   ```\n      one\n\n    two\n    ``` \n", 0, "-   ```\n      one\n\n    new\n    two\n    ``` \n")
+    ]
+    for (text, row, want) in cases {
+        let note = read_note(text)
+        let lines = std.text.split(note.rows[row].text, "\n")
+        note.rows[row].text = "${lines[0]}\n${lines[1]}\nnew\n${lines[2]}"
+        assert write_note(note.rows, note.format) == want
+    }
+}
+
+test "code can have anything in it, and still comes back" {
+    for code in ["```", "```\na\n```", "~~~\n````", "  ```js", "    ```", "\n", "\na", "a\n", "a\n\n", "\t\ta\n b", "- a\n- b", "\\```", "a  \n  ", "collapsed:: true"] {
+        for (depth, mark) in [(0u64, Mark.Plain), (0, .Bullet), (1, .Plain), (1, .Bullet), (1, .Number { from: 12, step: 1 })] {
+            for info in ["", "js", "js a=`b`"] {
+                let rows: Vec<Row> = [Row { id: 0, text: "top" }, Row { id: 1, depth, mark, text: code.clone(), code: .Some(info.clone()) }, Row { id: 2, text: "end" }]
+                let back = read_note(write_note(rows, Format {})).rows
+                assert back.len() == 3 && back[1].text == code && back[1].code == .Some(info.clone()) && back[1].depth == depth && back[1].mark == mark && back[2].text == "end"
+            }
+        }
+    }
+}
+
+test "Enter after ``` starts code, and three of them leave it" {
+    let o = Outline.from_markdown("- ```js\n")
+    o.go_end(0)
+    o.split()
+    assert with_code(o.rows) == "0-{js|}" && o.at == 0
+    o.type_text("if a {", 6, true)
+    o.split()
+    o.type_text("if a {\n  b", 10, false)
+    o.split()
+    assert o.rows[0].text == "if a {\n  b\n  " && o.caret == o.rows[0].text.len()
+    // Each new line starts as far in as the one before it, and those spaces don't keep you in here.
+    o.split()
+    o.split()
+    assert with_code(o.rows) == "0-{js|if a {/  b} ; 0-" && o.at == 1
+    o.undo()
+    assert with_code(o.rows) == "0-{js|if a {/  b/  /  }"
+    // Not in the middle, where an empty line is only an empty line.
+    let p = Outline.from_markdown("```\na\n\n\nb\n```\n")
+    p.go(0, 3)
+    p.split()
+    assert p.rows.len() == 1 && p.rows[0].text == "a\n\n\n\nb"
+}
+
+test "rows become code and back" {
+    let o = Outline.from_markdown("- fn a() {\n  - b()\n    - c\n- }\n- d\n")
+    o.select(0, 3)
+    o.toggle_code("")
+    assert with_code(o.rows) == "0-{|fn a() {/  b()/    c/}} ; 0-d" && !o.selecting()
+    o.toggle_code("")
+    assert with_code(o.rows) == "0-fn a() { ; 0-  b() ; 0-    c ; 0-} ; 0-d" && o.at == 0
+    o.undo()
+    o.undo()
+    assert o.markdown() == "- fn a() {\n  - b()\n    - c\n- }\n- d\n"
+    // On its own, a row leaves what's inside it where it is.
+    let p = Outline.from_markdown("- a\n  - b\n")
+    p.go(0, 1)
+    p.toggle_code("js")
+    assert with_code(p.rows) == "0-{js|a} ; 1-b"
+    // Backspace at the start does the same as turning it off.
+    p.go(0, 0)
+    p.join()
+    assert with_code(p.rows) == "0-a ; 1-b"
+}
+
+test "code only joins other code" {
+    let o = Outline.from_markdown("- a\n- ```\n  b\n  ```\n- ```js\n  c\n  ```\n- d\n")
+    o.go_end(0)
+    o.join_next()
+    assert with_code(o.rows) == "0-a ; 0-{|b} ; 0-{js|c} ; 0-d" && o.past.len() == 0
+    o.go_end(1)
+    o.join_next()
+    assert with_code(o.rows) == "0-a ; 0-{|b/c} ; 0-d" && o.caret == 1
+    o.go(2, 0)
+    o.join()
+    assert with_code(o.rows) == "0-a ; 0-{|b/cd}"
+}
+
+test "Tab moves lines of code in and out" {
+    let cases = [
+        // With nothing selected it only adds space, up to the next level.
+        ("ab", 0u64, 0u64, true, "  ab", 2u64, 2u64), ("ab", 1, 1, true, "a b", 2, 2), ("a\n    b\nc", 8, 8, true, "a\n    b\n    c", 12, 12), ("\ta\nb", 3, 3, true, "\ta\n\tb", 4, 4)
+        ("a\nb\n\nc", 0, 3, true, "  a\n  b\n\nc", 0, 7), ("a\nb\nc", 3, 0, true, "  a\n  b\nc", 7, 0), ("a\nb", 0, 2, true, "  a\nb", 0, 4)
+        ("  a\n    b\n c", 2, 11, false, "a\n  b\nc", 0, 6), ("  a", 3, 3, false, "a", 1, 1), ("  a", 1, 1, false, "a", 0, 0), ("\ta\n\t\tb", 1, 6, false, "a\n\tb", 0, 4), ("a", 1, 1, false, "a", 1, 1)
+    ]
+    for (text, anchor, caret, deeper, want, from, to) in cases {
+        let (got, a, b) = shift_lines(text, anchor, caret, deeper)
+        if got != want || a != from || b != to { let _ = dbg("${std.json.encode(text)} $anchor $caret $deeper: ${std.json.encode(got)} $a $b") }
+        assert got == want && a == from && b == to
+    }
+}
+
+test "moving lines in and back out changes nothing" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let text: str = ""
+    for _ in 0..1 + random.pick(6) { text.push(["", "  ", "    ", "\t", "\t\t"][random.pick(5)]); text.push(["", "a", "b c", "é"][random.pick(4)]); text.push("\n") }
+    let (a, b) = (stop_in(text, mut random), stop_in(text, mut random))
+    if a == b { return }
+    let (deep, c, d) = shift_lines(text, a, b, true)
+    let (back, e, f) = shift_lines(deep, c, d, false)
+    assert (a < b) == (c < d)
+    if step_of(text) == step_of(deep) { assert back == text && e == a && f == b }
+}
+
+test "the colours of code cover all of it, in order" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let text: str = ""
+    for _ in 0..random.pick(12) { text.push(["let a = 1", "// é", "\"b\n", "\n", "/* c", " */", "日本", "\t", "`", "'", "#", " x "][random.pick(12)]) }
+    let info = ["", "js", "py", "rust", "sh", "json", "sql", "diff", "blood", "go", "c", "nonsense"][random.pick(12)].clone()
+    let at: u64 = 0
+    for p in read_code(text, info).pieces { assert p.from == at && p.to > p.from && !p.hidden && p.look.code; at = p.to }
+    assert at == text.len()
+}
+
+test "the language is the first word, however it's written" {
+    assert [language_of(i) for i in ["js", " JS  a=1", "{.python .numbers}", "", "c++", "Mermaid"]] == ["js", "js", "python", "", "c++", "mermaid"]
+}

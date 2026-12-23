@@ -7,13 +7,21 @@ const PASSAGES: [str; 14] = [
     "![a cat](cat.png)", "before ![a cat](cat.png) and after ![](dog.png)"
 ]
 
+const SNIPPETS: [str; 6] = [
+    "", "one", "fn a() {\n\tb(1)  // why\n}\n", "\n\n  let name = \"日本語 👩🏽‍💻\" and then a good deal more, so that it has to go on the next line\nend"
+    "flowchart LR\n  a --> b", "a_very_long_name_without_any_spaces_in_it_that_goes_on_and_on_and_on_until_it_has_to_break_somewhere\nx"
+]
+const INFOS: [str; 4] = ["", "js", "mermaid", "mermaid"]
+
 fn some_page(mut random: std.Tape) -> (Outline, Page) {
     let rows: Vec<Row> = []
     for id in 0..1 + random.pick(12) {
         let depth: u64 = if id == 0 { 0 } else { random.pick(std.num.min(rows[id - 1].holds() + 1, 6)) }
         let mark: Mark = match random.pick(6) { 0 => .Plain, 1 => .Number { from: 8, step: 1 }, _ => .Bullet }
         let task: Task = if mark is .Plain { .None } else { match random.pick(5) { 0 => .Todo, 1 => .Done, _ => .None } }
-        rows.push(Row { id, depth, text: PASSAGES[random.pick(14)].clone(), mark, task, folded: random.pick(6) == 0 })
+        let row = Row { id, depth, text: PASSAGES[random.pick(14)].clone(), mark, task, folded: random.pick(6) == 0 }
+        if random.pick(4) == 0 { row.task = .None; row.code = .Some(INFOS[random.pick(4)].clone()); row.text = SNIPPETS[random.pick(6)].clone() }
+        rows.push(move row)
     }
     let o = Outline.from_rows(move rows)
     let shown = o.visible()
@@ -37,6 +45,8 @@ test "a click where the caret is drawn puts it right there" (seed: u64) {
         let at: u64 = 0
         loop {
             let (x, y, h) = p.caret(k, at)
+            // The corner of code has buttons in it, over the end of a long first line.
+            if r.code is .Some(_) && y < r.y + 30.0 && x >= p.corner(r).0 - 12.0 { if at == text.len() { break }; at = text.next_grapheme(at); continue }
             // Hidden marks take no room, so several places can be drawn at the same spot.
             let found: Option<u64> = match p.hit(o, x + 0.01, y + h / 2.0) { .Text { i, at } if i == r.i => .Some(at), .Link { i, at, .. } if i == r.i => .Some(at), _ => .None }
             assert found is .Some(to) && p.caret(k, to) == (x, y, h)
@@ -58,8 +68,8 @@ test "rows follow each other without gaps, and nothing sticks out" (seed: u64) {
         assert p.find(r.i) == .Some(k) && p.row_at(r.y + 1.0) == k && p.row_at(r.y + r.h - 1.0) == k
         for w in r.flow.lines { assert r.left + w <= std.num.max(p.left + p.width, r.left + 60.0) + 0.01 }
         for s in r.pictures {
-            assert s.y > r.y && s.y + s.h < r.y + r.h && r.left + s.w <= std.num.max(p.left + p.width, r.left + 60.0) + 0.01
-            assert p.hit(o, r.left + s.w / 2.0, s.y + s.h / 2.0) == .Picture { i: r.i, n: s.n }
+            assert s.y > r.y && s.y + s.h < r.y + r.h && r.edge + s.w <= std.num.max(p.left + p.width, r.edge + 150.0) + 0.01
+            assert p.hit(o, r.edge + s.w / 2.0, s.y + s.h / 2.0) == .Picture { i: r.i, n: s.n }
         }
         y += r.h
     }
@@ -100,8 +110,10 @@ test "dropped rows land where the line shows" (seed: u64) {
 fn change(mut o: Outline, mut random: std.Tape) {
     let shown = o.visible()
     let i = shown[random.pick(shown.len())]
-    match random.pick(20) {
-        0 | 1 | 2 | 3 => { if o.selecting() { o.toggle_select() }; let text = PASSAGES[random.pick(14)].clone(); let caret = text.floor_char_boundary(random.pick(text.len() + 1)); o.type_text(move text, caret, random.bool()) }
+    match random.pick(22) {
+        20 => o.toggle_code(INFOS[random.pick(4)])
+        21 => o.set_language(i, INFOS[random.pick(4)])
+        0 | 1 | 2 | 3 => { if o.selecting() { o.toggle_select() }; let text = if o.rows[o.at].is_code() { SNIPPETS[random.pick(6)].clone() } else { PASSAGES[random.pick(14)].clone() }; let caret = text.floor_char_boundary(random.pick(text.len() + 1)); o.type_text(move text, caret, random.bool()) }
         4 => o.split()
         5 => if !o.selecting() { o.join() }
         6 => o.indent()
@@ -124,7 +136,7 @@ fn change(mut o: Outline, mut random: std.Tape) {
 /// Whether two rows are drawn the same, down to the last letter, and would be kept the same too.
 fn same_row(a: Placed, b: Placed) -> bool {
     let look = a.look.pieces == b.look.pieces && a.look.links == b.look.links && a.look.heading == b.look.heading && a.look.quote == b.look.quote && a.look.rule == b.look.rule
-    let place = a.i == b.i && a.id == b.id && a.y == b.y && a.h == b.h && a.x == b.x && a.left == b.left && a.top == b.top && a.room == b.room
+    let place = a.i == b.i && a.id == b.id && a.y == b.y && a.h == b.h && a.x == b.x && a.left == b.left && a.edge == b.edge && a.top == b.top && a.room == b.room
     let kind = a.size == b.size && a.line == b.line && a.number == b.number && a.bare == b.bare && a.code == b.code && a.heading == b.heading
     look && place && kind && a.flow == b.flow && a.pictures == b.pictures && a.text == b.text && a.near == b.near
 }

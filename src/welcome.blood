@@ -13,6 +13,10 @@ const WELCOME: str = """
   - Links go both ways: at the bottom of a note you see everything that links to it
   - Web links work too: [Blood](https://blood-lang.org), the language this is written in
 - *Italic*, **bold**, `code`, ~~gone~~ and ==important==, all plain Markdown
+- Three backticks and **Enter** start a block of code, and **Cmd-Enter** goes on below it
+- ```js
+  const notes = ["plain", "files"] // coloured, and all in one row
+  ```
 - **Cmd-K** finds any note, any words in any note, and anything the app can do
 - Your notes are ordinary files in a folder, so any other app can read them. #plain-files
 """
@@ -25,6 +29,8 @@ const SHORTCUTS: str = """
   - Cmd-Enter: to do, then done, then neither
   - Cmd-B, Cmd-I, Cmd-E: bold, italic, code
   - Backspace at the start: join the row above
+  - Cmd-Shift-E: turn rows into code, or back into rows
+  - Cmd-Enter in code: go on below it
 - # Selecting rows
   - Esc: select the row, or go back to its text
   - Shift-Up, Shift-Down: select more

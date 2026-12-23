@@ -17,6 +17,11 @@ const PAGE_MARGIN: f32 = 52.0
 /// Above the first row: the title, or the way back out when zoomed in.
 const HEAD: f32 = 84.0
 pub const SMALL: f32 = 11.5
+/// Code: how big its letters are, how tall its lines, and how far they stay from the edges of the box.
+const CODE: f32 = 13.0
+const CODE_LINE: f32 = 19.0
+const CODE_SIDE: f32 = 14.0
+const CODE_TOP: f32 = 10.0
 /// A link from another note takes this much, and so does the heading above them.
 const MENTION: f32 = 50.0
 const MENTIONS: f32 = 34.0
@@ -30,6 +35,8 @@ pub struct Placed {
     /// Where its bullet starts, and where its text does.
     x: f32 = 0.0
     left: f32 = 0.0
+    /// The same, but for code it's the edge of the box around it.
+    edge: f32 = 0.0
     /// How far down the first line starts, how big the letters are, and how tall each line is.
     top: f32 = 0.0
     size: f32 = TEXT
@@ -41,17 +48,14 @@ pub struct Placed {
     pictures: Vec<Shown> = []
     /// The caret can't be in the text, because only pictures show.
     bare: bool = false
-    code: Code = .No
+    /// The language, if it's code.
+    code: Option<str> = .None
     /// What `look` and `flow` were made from, so the next page can tell whether they're still right.
     text: str = ""
     near: Option<Near> = .None
     heading: bool = false
     room: f32 = 0.0
 }
-
-/// Whether a row is in a block of code, or is one of the ``` lines around it.
-@derive(Copy, Eq, Show)
-pub enum Code { No, First, Inside, Last }
 
 /// A picture under a row's text: which link it is, and where it goes on the page.
 @derive(Eq)
@@ -91,6 +95,9 @@ pub enum Spot {
     /// The `n`th link in the row, and the nearest place for the caret.
     Link { i: u64, n: u64, at: u64 }
     Picture { i: u64, n: u64 }
+    /// The corner of a block of code, which says what language it is and can copy it.
+    Language { i: u64 }
+    Copy { i: u64 }
     Mention { n: u64 }
 }
 
@@ -122,7 +129,6 @@ pub fn arrange(o: Outline, s: Setting, picture: |str, f32| -> Option<(f32, f32)>
     let page = o.page()
     let floor = o.floor()
     if page is .Some(top) { p.crumbs = crumbs(o, s.title, top, p.left) }
-    let code = code_rows(o)
     let same_letters = last.letters == p.letters
     let places = last.places()
     let numbers = Numbers {}
@@ -132,23 +138,25 @@ pub fn arrange(o: Outline, s: Setting, picture: |str, f32| -> Option<(f32, f32)>
         let number = numbers.next(r)
         let here = i == o.at && s.near is .Some(_)
         let text = if here { s.typed } else { r.text }
-        let near: Option<Near> = if here { s.near } else { .None }
+        let near: Option<Near> = if here && !r.is_code() { s.near } else { .None }
         let heading = page == .Some(i)
         let x = p.left + (if heading { 0.0 } else { (r.depth - floor).to_f32() * INDENT })
-        let left = x + (if r.plain() || heading { 0.0 } else { INDENT + number_room(number) }) + (if r.task is .None { 0.0 } else { CHECK })
-        let room = std.num.max(60.0, p.left + width - left)
+        let edge = x + (if r.plain() || heading { 0.0 } else { INDENT + number_room(number) }) + (if r.task is .None { 0.0 } else { CHECK })
+        let side = if r.is_code() { CODE_SIDE } else { 0.0 }
+        let left = edge + side
+        let room = std.num.max(60.0, p.left + width - left - side)
         let k = if r.id < places.len() { places[r.id] } else { NOWHERE }
-        let new = if k != NOWHERE && last.rows[k].fits(text, near, code[i], heading, room) && (same_letters || is_ascii(text)) { std.mem.replace(mut last.rows[k], Placed {}) }
-        else { read_row(text, near, code[i], heading, room, s.widths, picture) }
-        // Lines of code and blank lines stand close together. A heading gets some air above it, unless
-        // it's the first thing on the page.
-        let blank = r.plain() && text.len() == 0
-        let top = if new.look.heading > 0 && p.rows.len() > 0 && !heading { GAP + 9.0 } else if blank || code[i] is .Inside | .Last { 0.0 } else { GAP }
-        let below = if heading { 12.0 } else if blank || code[i] is .First | .Inside { 0.0 } else { GAP }
-        let tall = top + (if new.bare { 0.0 } else { new.flow.lines.len().to_f32() * new.line })
+        let new = if k != NOWHERE && last.rows[k].fits(text, near, r.code, heading, room) && (same_letters || is_ascii(text)) { std.mem.replace(mut last.rows[k], Placed {}) }
+        else { read_row(text, near, r.code, heading, room, s.widths, picture) }
+        // Blank lines stand close together. A heading gets some air above it, unless it's the first
+        // thing on the page.
+        let blank = r.plain() && !r.is_code() && text.len() == 0
+        let top = (if new.look.heading > 0 && p.rows.len() > 0 && !heading { GAP + 9.0 } else if blank { 0.0 } else { GAP }) + (if side > 0.0 { CODE_TOP } else { 0.0 })
+        let below = if heading { 12.0 } else if blank { 0.0 } else { GAP }
+        let tall = top + (if new.bare { 0.0 } else { new.flow.lines.len().to_f32() * new.line }) + (if side > 0.0 { CODE_TOP } else { 0.0 })
         for shown in mut new.pictures { shown.y = y + tall + 5.0; tall += shown.h + 10.0 }
         tall += below
-        p.rows.push(Placed { i, id: r.id, y, h: tall, x, left, top, number, code: code[i], room, ..new })
+        p.rows.push(Placed { i, id: r.id, y, h: tall, x, left, edge, top, number, room, ..new })
         y += tall
     }
     p.end = y
@@ -159,9 +167,9 @@ pub fn arrange(o: Outline, s: Setting, picture: |str, f32| -> Option<(f32, f32)>
 }
 
 /// Reads and wraps a row's text. Where the row goes comes later.
-fn read_row(text: str, near: Option<Near>, code: Code, heading: bool, room: f32, widths: Widths, picture: |str, f32| -> Option<(f32, f32)>) -> Placed {
-    let look = if code is .No { read_inline(text, near) } else { read_code(text) }
-    let (size, line) = letter_size(look.heading, heading)
+fn read_row(text: str, near: Option<Near>, code: Option<str>, heading: bool, room: f32, widths: Widths, picture: |str, f32| -> Option<(f32, f32)>) -> Placed {
+    let look = if code is .Some(info) { read_code(text, info) } else { read_inline(text, near) }
+    let (size, line) = if code is .Some(_) { (CODE, CODE_LINE) } else { letter_size(look.heading, heading) }
     let pictures: Vec<Shown> = []
     for n in 0..look.links.len() {
         let l = look.links[n]
@@ -173,15 +181,26 @@ fn read_row(text: str, near: Option<Near>, code: Code, heading: bool, room: f32,
     }
     let f = flow(text, look.pieces, widths, size, room)
     let bare = pictures.len() > 0 && f.runs.len() == 0
-    Placed { size, line, look: move look, flow: move f, pictures: move pictures, bare, text: text.clone(), near, heading, room }
+    Placed { size, line, look: move look, flow: move f, pictures: move pictures, bare, code: code.clone(), text: text.clone(), near, heading, room }
 }
 
 /// Whether this row's text would still be read and wrapped the same way.
-fn Placed.fits(r: Placed, text: str, near: Option<Near>, code: Code, heading: bool, room: f32) -> bool {
-    if r.text != text || r.near != near || (r.code is .No) != (code is .No) || r.heading != heading || !r.flow.fits(r.room, room) { return false }
+fn Placed.fits(r: Placed, text: str, near: Option<Near>, code: Option<str>, heading: bool, room: f32) -> bool {
+    if r.text != text || r.near != near || r.code != code || r.heading != heading || !r.flow.fits(r.room, room) { return false }
     // A picture can change without the text changing.
     for l in r.look.links { if text.byte(l.from) == '!' { return false } }
     true
+}
+
+/// What it says in the corner of a block of code.
+pub fn Placed.corner(r: Placed) -> str { let name = language_of(r.code ?? ""); if name.is_empty() { "language" } else { name } }
+
+pub const COPY: str = "copy"
+
+/// Where the words in that corner start: first the one that copies, and then the language.
+pub fn Page.corner(p: Page, r: Placed) -> (f32, f32) {
+    let language = p.left + p.width - 12.0 - width_of(r.corner(), SMALL)
+    (language - 18.0 - width_of(COPY, SMALL), language)
 }
 
 const NOWHERE: u64 = 0xFFFF_FFFF_FFFF_FFFF
@@ -237,17 +256,6 @@ fn crumbs(o: Outline, title: str, top: u64, left: f32) -> Vec<Crumb> {
 pub fn plain_text(text: str) -> str {
     let out: str = ""
     for p in read_inline(text, .None).pieces { if !p.hidden { out.push(text[p.from..p.to]) } }
-    out
-}
-
-fn code_rows(o: Outline) -> Vec<Code> {
-    let out: Vec<Code> = Vec.with_capacity(o.rows.len())
-    let inside = false
-    for r in o.rows {
-        let fence = is_fence(r.text)
-        out.push(if fence { if inside { .Last } else { .First } } else if inside { .Inside } else { .No })
-        if fence { inside = !inside }
-    }
     out
 }
 
@@ -308,12 +316,17 @@ pub fn Page.hit(p: Page, o: Outline, x: f32, y: f32) -> Spot {
     let i = r.i
     let row = o.rows[i]
     let heading = o.page() == .Some(i)
-    if y < r.y + r.top + r.line && !heading && x < r.left {
+    if y < r.y + r.top + r.line && !heading && x < r.edge {
         if x >= r.x - ARROW && x < r.x - 1.0 && o.has_children(i) { return .Arrow(i) }
-        if !(row.task is .None) && x >= r.left - CHECK - 2.0 { return .Check(i) }
+        if !(row.task is .None) && x >= r.edge - CHECK - 2.0 { return .Check(i) }
         if !row.plain() && x >= r.x - 1.0 { return .Bullet(i) }
     }
-    for shown in r.pictures { if x >= r.left && x < r.left + shown.w && y >= shown.y && y < shown.y + shown.h { return .Picture { i, n: shown.n } } }
+    if row.is_code() && !r.bare && y < r.y + GAP + 27.0 && x < p.left + p.width {
+        let (copy, language) = p.corner(r)
+        if x >= language - 9.0 { return .Language(i) }
+        if x >= copy - 9.0 { return .Copy(i) }
+    }
+    for shown in r.pictures { if x >= r.edge && x < r.edge + shown.w && y >= shown.y && y < shown.y + shown.h { return .Picture { i, n: shown.n } } }
     let at = if r.bare { row.text.len() } else { p.nearest(k, x, y) }
     if !r.bare && r.flow.run_at(r.line_at(y), x - r.left) is .Some(run) && (run.look.link || run.look.tag) {
         for n in 0..r.look.links.len() { let l = r.look.links[n]; if run.from >= l.from && run.from < l.to { return .Link { i, n, at } } }

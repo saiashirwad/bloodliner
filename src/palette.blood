@@ -7,12 +7,12 @@ namespace bloodliner
 @derive(Copy, Eq, Show)
 pub enum Command {
     Find, NewNote, NewFolder, Today, Rename, Move, Delete, Back, Forward, Sidebar, FollowLink, ZoomIn, ZoomOut
-    FoldAll, UnfoldAll, Task, Bullet, Number, Plain, Bold, Italic, Code, Strike, Highlight, Picture, Reveal
-    OpenFolder, Undo, Redo
+    FoldAll, UnfoldAll, Task, Bullet, Number, Plain, Bold, Italic, Code, Strike, Highlight, Picture, CodeBlock
+    Language, Reveal, OpenFolder, Undo, Redo
 }
 
 /// Every command, what it's called, and its shortcuts. The first shortcut is the one that's shown.
-const COMMANDS: [(Command, str, str); 29] = [
+const COMMANDS: [(Command, str, str); 31] = [
     (.Find, "Find", "⌘K ⌘P")
     (.NewNote, "New note", "⌘N")
     (.NewFolder, "New folder", "")
@@ -38,6 +38,8 @@ const COMMANDS: [(Command, str, str); 29] = [
     (.Strike, "Strikethrough", "⇧⌘S")
     (.Highlight, "Highlight", "⇧⌘H")
     (.Picture, "Insert picture", "")
+    (.CodeBlock, "Code block", "⇧⌘E")
+    (.Language, "Language of this code", "")
     (.Reveal, "Show in Finder", "")
     (.OpenFolder, "Open another folder", "")
     (.Undo, "Undo", "⌘Z")
@@ -162,6 +164,8 @@ pub enum Ask {
     NewFolder { folder: str }
     Rename { name: str, folder: bool }
     Move { name: str, folder: bool }
+    /// What the code in the current row is written in.
+    Language
 }
 
 /// `Close` is the only one that means nothing was chosen. The palette is done after any of them.
@@ -173,6 +177,7 @@ pub enum PaletteAct {
     Create { name: str }
     CreateFolder { name: str }
     Rename { from: str, to: str, folder: bool }
+    Language { name: str }
 }
 
 pub enum PaletteMsg {
@@ -265,6 +270,7 @@ fn Palette.fill(mut p: Palette, l: Library) {
         .NewFolder { .. } => name_folder(l, typed)
         .Rename { name, folder } => rename_to(l, name, folder, typed)
         .Move { name, folder } => move_to(l, name, folder, typed)
+        .Language => list_languages(typed.trim())
     }
     p.top = 0
     p.turned = 0.0
@@ -375,11 +381,12 @@ fn find_tag(l: Library, typed: str) -> Vec<Choice> {
     for e in l.notes {
         // Most notes don't have it at all, so ask the whole text before going line by line.
         if (try std.text.find_fold_from(e.text, typed, 0)).ok() is .None { continue }
-        let fenced = false
+        let code = code_lines(e.text)
+        let k: u64 = 0
         let n: u64 = 0
         for line in split_lines(e.text) {
-            if is_fence(line) { fenced = !fenced }
-            else if !fenced && line.contains("#") && has_tag(line, want) {
+            if k < code.len() && n >= code[k].1 { k += 1 }
+            if (k == code.len() || n < code[k].0) && line.contains("#") && has_tag(line, want) {
                 if out.len() == MOST_CHOICES { return out }
                 out.push(line_choice(Place { name: e.name.clone(), line: n, text: tagged_text(line) }, "#", typed))
             }
@@ -544,6 +551,26 @@ fn new_home(l: Library, name: str, folder: bool, typed: str) -> Option<Choice> {
     .Some(Choice { sign: "+", text: home, side: "New folder", act: .Some(.Rename { from: name.clone(), to, folder }) })
 }
 
+/// The languages that fit. Any other word is fine too, because it's only what goes after the ```.
+fn list_languages(typed: str) -> Vec<Choice> {
+    let f = Finder.of(typed)
+    let found: Vec<Found> = []
+    let known = false
+    for i in 0..LANGUAGES.len() {
+        let (name, short) = LANGUAGES[i]
+        let exact = std.text.eq_fold(short, typed) || std.text.eq_fold(name, typed)
+        if exact { known = true }
+        let score: Option<i64> = if exact { .Some(EXACTLY) } else { f.score(name) }
+        let .Some(score) = score else { continue }
+        found.push(Found { score, late: i, thing: .Note { i } })
+    }
+    sort_found(mut found)
+    let out: Vec<Choice> = []
+    for at in found { if at.thing is .Note { i } { let (name, short) = LANGUAGES[i]; out.push(Choice { hits: f.hits(name), text: name.clone(), side: short.clone(), act: .Some(.Language { name: short.clone() }) }) } }
+    if !known && typed.len() > 0 && !typed.contains("`") { out.push(Choice { sign: "+", text: typed.clone(), side: "Another language", act: .Some(.Language { name: typed.clone() }) }) }
+    out
+}
+
 // Drawing
 
 const PALETTE_WIDTH: f32 = 640.0
@@ -618,6 +645,7 @@ fn draw_box(p: Palette, mut v: ui.View<PaletteMsg>) {
         .NewFolder { .. } => "Name the new folder"
         .Rename { name, .. } => "A new name for ${title_of(name)}"
         .Move { name, .. } => "Move ${title_of(name)} to"
+        .Language => "What is this code written in?"
     }
     let clear = ui.Color.clear()
     let style = v.style(ui.Style {

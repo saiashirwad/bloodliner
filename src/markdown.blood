@@ -1,5 +1,6 @@
 /// Reading and writing notes. A note is an ordinary Markdown file, and every line of it is a row:
-/// bullets and numbered items nest by how far in they start, and anything else is plain text.
+/// bullets and numbered items nest by how far in they start, and anything else is plain text. Only a
+/// block of code is one row with all of its lines.
 /// A line you didn't change is written back exactly as it was, so other apps can share the file.
 namespace bloodliner
 
@@ -16,8 +17,16 @@ const FOLDED: str = "collapsed:: true"
 /// the spaces or tabs in front of it.
 struct Open { column: u64, width: u64, space: str }
 
-/// What one line says, given what it could be inside. `space` is everything in front of it.
-struct Line { depth: u64, column: u64, width: u64, space: str, mark: Mark, task: Task, text: str }
+/// What one line says, given what it could be inside. `space` is everything in front of it. `fence` is
+/// there if a block of code could start here.
+struct Line { depth: u64, column: u64, width: u64, space: str, mark: Mark, task: Task, text: str, fence: Option<Fence> = .None }
+
+/// The ``` around code: which character it is, how many of them, how many columns are in front of them,
+/// and what it says after them.
+pub struct Fence { mark: u8, size: u64, column: u64 = 0, info: str }
+
+/// A whole block of code, with how many lines it takes in the file.
+struct Block { info: str, text: str, lines: u64 }
 
 pub fn read_note(text: str) -> Note {
     let f = Format { ends: text.len() == 0 || text.ends_with("\n"), returns: text.contains("\r\n"), half: text.ends_with("\r") }
@@ -27,7 +36,11 @@ pub fn read_note(text: str) -> Note {
     let lines = split_lines(text)
     // The last line gets the ending it's missing, for when it isn't last anymore.
     if f.returns && !f.ends && !f.half { let last = lines.len() - 1; lines[last].push("\r") }
-    for raw in lines {
+    let next: u64 = 0
+    while next < lines.len() {
+        let i = next
+        next += 1
+        let raw = lines[i]
         let id = rows.len()
         let line = without_return(raw)
         if line.trim().len() == 0 { rows.push(Row { id, depth: inside(open, columns(line)), mark: .Plain, raw: .Some(raw.clone()) }); continue }
@@ -43,19 +56,41 @@ pub fn read_note(text: str) -> Note {
             let outer = open[l.depth - 1].space
             if l.space.starts_with(outer) { f.indent = l.space[outer.len()..].clone(); learned.1 = true }
         }
-        open.truncate(l.depth)
-        if !(l.mark is .Plain) { open.push(Open { column: l.column, width: l.width, space: l.space.clone() }) }
+        open = l.around(open)
+        if read_block(lines, i, l, open) is .Some(b) {
+            next = i + b.lines
+            rows.push(Row { id, depth: l.depth, text: b.text.clone(), mark: l.mark, code: .Some(b.info.clone()), raw: .Some(std.text.join(lines.slice(i, next), "\n")) })
+            continue
+        }
         rows.push(Row { id, depth: l.depth, text: l.text.clone(), mark: l.mark, task: l.task, raw: .Some(raw.clone()) })
     }
     // A blank line goes with whatever comes after it, unless it has spaces that say otherwise.
     let i = rows.len()
-    while i > 1 { i -= 1; if rows[i - 1].plain() && rows[i - 1].text.len() == 0 { rows[i - 1].depth = std.num.max(rows[i - 1].depth, rows[i].depth) } }
+    while i > 1 { i -= 1; if rows[i - 1].blank() { rows[i - 1].depth = std.num.max(rows[i - 1].depth, rows[i].depth) } }
     find_lists(mut rows)
     Note { rows: move rows, format: move f }
 }
 
 pub fn write_note(rows: Vec<Row>, f: Format) -> str {
+    let quoted: Vec<u64> = []
+    loop {
+        let (out, loose) = write_rows(rows, f, quoted)
+        if !loose { return out }
+        // There's a ``` that isn't the start of a block. Something new below it could have made it one,
+        // and then it gets a backslash.
+        let back = read_note(out).rows
+        let i: u64 = 0
+        while i < rows.len() && i < back.len() && (rows[i].is_code() || !back[i].is_code()) { i += 1 }
+        if i >= rows.len() || i >= back.len() { return out }
+        quoted.push(i)
+    }
+}
+
+/// Answers the text, and whether there's a line in it that would start a block of code if there were
+/// an end to it. The rows in `quoted` can't.
+fn write_rows(rows: Vec<Row>, f: Format, quoted: Vec<u64>) -> (str, bool) {
     let out: str = ""
+    let loose = false
     let open: Vec<Open> = []
     let numbers = Numbers {}
     // Whether a fold line written now would fold the row above it.
@@ -63,7 +98,7 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
     for i in 0..rows.len() {
         let r = rows[i]
         let n = numbers.next(r)
-        if r.plain() && r.text.trim().len() == 0 {
+        if r.plain() && !r.is_code() && r.text.trim().len() == 0 {
             let next: u64 = if i + 1 < rows.len() { rows[i + 1].depth } else { 0 }
             if r.raw is .Some(raw) && raw.trim().len() == 0 && std.num.max(inside(open, columns(without_return(raw))), next) == r.depth { out.push(raw) }
             else {
@@ -75,12 +110,13 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
             continue
         }
         let line: str = ""
-        if r.raw is .Some(raw) && !(foldable && raw.trim() == FOLDED) && read_line(without_return(raw), open).says(r, n) { line = raw.clone() }
-        else { line = new_line(r, n, open, f); if returns(r, f) { line.push("\r") } }
-        let l = read_line(without_return(line), open)
+        if r.raw is .Some(raw) && !quoted.contains(i) && !(foldable && raw.trim() == FOLDED) && still_says(raw, r, n, open) { line = raw.clone() }
+        else if r.code is .Some(info) { line = new_block(r, info, n, open, f) }
+        else { line = new_line(r, words(r), n, open, f); if returns(r, f) { line.push("\r") } }
+        let l = read_line(first_line(line), open)
+        if !r.is_code() && l.fence is .Some(_) { loose = true }
         out.push(line)
-        open.truncate(l.depth)
-        if !r.plain() { open.push(Open { column: l.column, width: l.width, space: l.space.clone() }) }
+        open = l.around(open)
         out.push("\n")
         foldable = !r.plain()
         let inside = i + 1 < rows.len() && rows[i + 1].depth > r.depth
@@ -96,22 +132,42 @@ pub fn write_note(rows: Vec<Row>, f: Format) -> str {
         // An empty last line is only there because of its line break.
         if short.len() > 0 && !short.ends_with("\n") { out = move short }
     }
-    out
+    (move out, loose)
 }
+
+/// Whether what's in the file still says what a row says.
+fn still_says(raw: str, r: Row, n: u64, open: Vec<Open>) -> bool {
+    let l = read_line(first_line(raw), open)
+    let .Some(info) = r.code else { return l.says(r, n) }
+    let lines = split_lines(raw)
+    l.fits(r, n) && read_block(lines, 0, l, l.around(open)) is .Some(b) && b.lines == lines.len() && b.text == r.text && b.info == info
+}
+
+fn first_line(text: str) -> str { without_return(text[0..line_stop(text, 0)].clone()) }
 
 /// Whether a row's line ends in \r\n. One from the file ends the way it did, and a new one like most.
 fn returns(r: Row, f: Format) -> bool { if r.raw is .Some(raw) { raw.ends_with("\r") } else { f.returns } }
 
 /// The line that says a row is folded, as it was unless the row has moved in or out.
 fn fold_line(r: Row, me: Open, f: Format) -> str {
-    if r.fold_line is .Some(was) && r.raw is .Some(raw) && read_line(without_return(raw), []).space == me.space { return was.clone() }
+    if r.fold_line is .Some(was) && r.raw is .Some(raw) && read_line(first_line(raw), []).space == me.space { return was.clone() }
     "${me.space}${std.text.repeat(" ", me.width)}$FOLDED${if returns(r, f) { "\r" } else { "" }}"
 }
 
 /// Whether a line still says what a row says.
-fn Line.says(l: Line, r: Row, n: u64) -> bool {
+fn Line.says(l: Line, r: Row, n: u64) -> bool { l.fits(r, n) && l.text == r.text }
+
+/// The bullets and numbers that the lines below this one would be inside, if they're in the same row.
+fn Line.around(l: Line, open: Vec<Open>) -> Vec<Open> {
+    let out: Vec<Open> = open.slice(0, l.depth)
+    if !(l.mark is .Plain) { out.push(Open { column: l.column, width: l.width, space: l.space.clone() }) }
+    out
+}
+
+/// Whether it fits a row in every way but its text.
+fn Line.fits(l: Line, r: Row, n: u64) -> bool {
     let same = match l.mark { .Bullet => r.mark is .Bullet, .Plain => r.plain(), .Number { from, .. } => r.mark is .Number { .. } && from == n }
-    same && l.depth == r.depth && l.task == r.task && l.text == r.text
+    same && l.depth == r.depth && l.task == r.task
 }
 
 /// Reads a line that comes after the bullets in `open`. It's inside the ones that start before it.
@@ -129,16 +185,127 @@ fn read_line(line: str, open: Vec<Open>) -> Line {
         let c: u64 = 0
         while from < at && c < edge { c = after(c, line.byte(from)); from += 1 }
         let text = line[from..].clone()
+        // Four spaces or more mean something else in Markdown, and a tab can count for that many.
+        let fence: Option<Fence> = if column <= edge + 3 { read_fence(text) } else { .None }
         if escaped(text) { text = text[1..].clone() }
-        return Line { depth, column, width: 0, space: line[0..from].clone(), mark, task: .None, text }
+        return Line { depth, column, width: 0, space: line[0..from].clone(), mark, task: .None, text, fence: at_column(fence, column) }
     }
     let text = if at + size < line.len() { line[at + size..].clone() } else { "" }
     let task: Task = .None
     if text.starts_with("[ ] ") || text == "[ ]" { task = .Todo }
     if text.starts_with("[x] ") || text.starts_with("[X] ") || text == "[x]" { task = .Done }
+    let fence: Option<Fence> = if task is .None { read_fence(text) } else { .None }
     if !(task is .None) { text = if text.len() > 4 { text[4..].clone() } else { "" } }
-    else if text.starts_with("\\") && looks_like_task(text[1..]) { text = text[1..].clone() }
-    Line { depth, column, width: size, space, mark, task, text }
+    else if text.starts_with("\\") && needs_slash(text[1..]) { text = text[1..].clone() }
+    Line { depth, column, width: size, space, mark, task, text, fence: at_column(fence, column + size + (if fence is .Some(f) { f.column } else { 0 })) }
+}
+
+fn at_column(fence: Option<Fence>, column: u64) -> Option<Fence> { if fence is .Some(f) { .Some(Fence { mark: f.mark, size: f.size, column, info: f.info.clone() }) } else { .None } }
+
+// Code
+
+/// Reads the ``` or ~~~ that starts a block of code. With more after the code, as in ```this```, it's
+/// only code inside a line. Four spaces in front mean something else in Markdown.
+pub fn read_fence(text: str) -> Option<Fence> {
+    let at: u64 = 0
+    while at < text.len() && at < 3 && text.byte(at) == ' ' { at += 1 }
+    if at == text.len() || (text.byte(at) != '`' && text.byte(at) != '~') { return .None }
+    let mark = text.byte(at)
+    let size: u64 = 0
+    while at + size < text.len() && text.byte(at + size) == mark { size += 1 }
+    let info = text[at + size..].trim()
+    if size < 3 || (mark == '`' && info.contains("`")) { return .None }
+    .Some(Fence { mark, size, column: at, info: move info })
+}
+
+/// Whether a line ends the block. It has to be the same character, and at least as many.
+fn Fence.closed_by(f: Fence, line: str, open: Vec<Open>) -> bool {
+    stays_inside(line, open) && read_fence(dedent(line, edge_of(open))) is .Some(end) && end.mark == f.mark && end.size >= f.size && end.info.is_empty()
+}
+
+/// Reads the block of code that starts on line `i`, if one does. `open` is what its lines are inside.
+/// It has to have an end: with a stray ``` the rest of a note is still an outline.
+fn read_block(lines: Vec<str>, i: u64, l: Line, open: Vec<Open>) -> Option<Block> {
+    let .Some(f) = l.fence else { return .None }
+    let text: str = ""
+    for k in i + 1..lines.len() {
+        let line = without_return(lines[k])
+        if !stays_inside(line, open) { return .None }
+        if f.closed_by(line, open) { return .Some(Block { info: f.info.clone(), text: move text, lines: k + 1 - i }) }
+        if k > i + 1 { text.push("\n") }
+        text.push(dedent(line, f.column))
+    }
+    .None
+}
+
+/// Whether a line of code is still in the row the block is in. Blank lines always are.
+fn stays_inside(line: str, open: Vec<Open>) -> bool {
+    open.len() == 0 || line.trim().is_empty() || columns(line[0..line.len() - line.trim_start().len()]) > open[open.len() - 1].column
+}
+
+/// Where the text of the innermost row starts.
+fn edge_of(open: Vec<Open>) -> u64 { if open.len() == 0 { 0 } else { open[open.len() - 1].column + open[open.len() - 1].width } }
+
+/// A line without the first `most` columns of its indent.
+fn dedent(line: str, most: u64) -> str {
+    let at: u64 = 0
+    let c: u64 = 0
+    while at < line.len() && c < most && (line.byte(at) == ' ' || line.byte(at) == '\t') { c = after(c, line.byte(at)); at += 1 }
+    // A tab can reach further in than that.
+    if c > most { "${std.text.repeat(" ", c - most)}${line[at..]}" } else { line[at..].clone() }
+}
+
+/// A block of code that's new or has changed. Lines that didn't change stay as they were, however
+/// they're indented.
+fn new_block(r: Row, info: str, n: u64, open: Vec<Open>, f: Format) -> str {
+    let was: Vec<str> = if r.raw is .Some(raw) { split_lines(raw) } else { [] }
+    let end = if returns(r, f) { "\r" } else { "" }
+    // It starts where it did before, if that still puts it in the right place.
+    let start = if was.len() > 0 { without_return(was[0]) } else { "" }
+    let same = reads_as(start, r, n, open)
+    if !same { start = new_line(r, old_fence(start, info), n, open, f) }
+    let l = read_line(start, open)
+    let .Some(x) = l.fence else { return start }
+    let me = l.around(open)
+    let pad = "${l.space}${std.text.repeat(" ", x.column - columns(l.space))}"
+    let lines: Vec<str> = if r.text.is_empty() { [] } else { std.text.split(r.text, "\n") }
+
+    // The ``` gets longer if a line in the code would end it.
+    let mark: u8 = if info.contains("`") { '~' } else { x.mark }
+    let around = Fence { mark, size: x.size, info: "" }
+    for line in lines { while around.closed_by("$pad$line", me) { around.size += 1 } }
+    let fence = std.text.repeat(if mark == '`' { "`" } else { "~" }, around.size)
+    let front = start[0..std.text.find_byte_from(start, 0) { b => b == '`' || b == '~' } ?? 0]
+    let out: Vec<str> = [if same && around.size == x.size && mark == x.mark && info == x.info { was[0].clone() } else { "$front$fence$info$end" }]
+
+    // From the top and from the bottom, count the lines that are still the same.
+    let old = was.len() - std.num.min(was.len(), 2)
+    let most = std.num.min(old, lines.len())
+    let top: u64 = 0
+    while top < most && x.still_reads(was[top + 1], lines[top], me) { top += 1 }
+    let bottom: u64 = 0
+    while bottom < most - top && x.still_reads(was[old - bottom], lines[lines.len() - 1 - bottom], me) { bottom += 1 }
+    for k in 0..lines.len() {
+        let left = lines.len() - k
+        out.push(if k < top { was[k + 1].clone() } else if left <= bottom { was[old + 1 - left].clone() } else if lines[k].is_empty() { end.clone() } else { "$pad${lines[k]}$end" })
+    }
+    let last = if was.len() > 1 { was[was.len() - 1].clone() } else { "" }
+    out.push(if around.closed_by(without_return(last), me) { move last } else { "$pad$fence$end" })
+    std.text.join(out, "\n")
+}
+
+/// The ``` a line had, or a new one. If what follows it has a ` in it, it has to be the other kind.
+fn old_fence(line: str, info: str) -> str {
+    if info.contains("`") { return "~~~" }
+    let body = line.trim_start()
+    let size = std.num.min(mark_of(body).1, body.len())
+    if read_fence(body[size..].trim_start()) is .Some(f) { std.text.repeat(if f.mark == '`' { "`" } else { "~" }, f.size) } else { "```" }
+}
+
+/// Whether a line from the file still is this line of the code.
+fn Fence.still_reads(f: Fence, was: str, code: str, open: Vec<Open>) -> bool {
+    let line = without_return(was)
+    stays_inside(line, open) && dedent(line, f.column) == code
 }
 
 /// How many of these a line that starts at `column` is inside.
@@ -148,15 +315,15 @@ fn inside(open: Vec<Open>, column: u64) -> u64 {
     depth
 }
 
-/// A row that's new or has changed. It starts where it did before, or where the rows around it do.
-fn new_line(r: Row, n: u64, open: Vec<Open>, f: Format) -> str {
+/// The line for a row that's new or has changed. It starts where it did before, or where the rows
+/// around it do.
+fn new_line(r: Row, words: str, n: u64, open: Vec<Open>, f: Format) -> str {
     let mark = if r.plain() { "" } else if r.mark is .Number { .. } { "$n. " } else { "${f.bullet} " }
     let task = match r.task { .None => "", .Todo => "[ ] ", .Done => "[x] " }
-    let odd = if r.plain() { looks_special(r.text) } else { r.task is .None && looks_like_task(r.text) }
-    let body = "$mark$task${if odd { "\\" } else { "" }}${r.text}"
+    let body = "$mark$task$words"
     if r.raw is .Some(raw) && raw.trim().len() > 0 {
-        let line = "${read_line(without_return(raw), open).space}$body"
-        if read_line(line, open).says(r, n) { return line }
+        let line = "${read_line(first_line(raw), open).space}$body"
+        if reads_as(line, r, n, open) { return line }
     }
     let space = within(open, r.depth)
     if !r.plain() && r.depth < open.len() { space = open[r.depth].space.clone() }
@@ -164,7 +331,18 @@ fn new_line(r: Row, n: u64, open: Vec<Open>, f: Format) -> str {
     else if !r.plain() && r.depth > 0 && columns(f.indent) >= open[r.depth - 1].width { space = "${open[r.depth - 1].space}${f.indent}" }
     let line = "$space$body"
     // Spaces at the start of plain text could put it inside something else.
-    if r.plain() && !read_line(line, open).says(r, n) { "$space\\$body" } else { line }
+    if r.plain() && !r.is_code() && !reads_as(line, r, n, open) { "$space\\$body" } else { line }
+}
+
+fn reads_as(line: str, r: Row, n: u64, open: Vec<Open>) -> bool {
+    let l = read_line(line, open)
+    if r.is_code() { l.fits(r, n) && l.fence is .Some(_) } else { l.says(r, n) }
+}
+
+/// What a row says, with a backslash in front if it would be read back as something else.
+fn words(r: Row) -> str {
+    let odd = if r.plain() { looks_special(r.text) } else { r.task is .None && needs_slash(r.text) }
+    if odd { "\\${r.text}" } else { r.text.clone() }
 }
 
 /// The spaces that put plain text at `depth`: as far in as the text of the row it's inside, but no
@@ -199,7 +377,7 @@ fn mark_of(body: str) -> (Mark, u64) {
 /// Plain text that would be read back as something else. A backslash in front keeps it text.
 fn looks_special(text: str) -> bool {
     let body = text.trim_start()
-    body.trim() == FOLDED || !(mark_of(body).0 is .Plain) || escaped(text)
+    body.trim() == FOLDED || !(mark_of(body).0 is .Plain) || read_fence(text) is .Some(_) || escaped(text)
 }
 
 /// Plain text that only starts with a backslash to keep the rest from meaning something else.
@@ -209,9 +387,9 @@ fn escaped(text: str) -> bool {
 }
 
 /// The same, for text after a bullet.
-fn looks_like_task(text: str) -> bool {
+fn needs_slash(text: str) -> bool {
     text.starts_with("[ ] ") || text.starts_with("[x] ") || text.starts_with("[X] ") || text == "[ ]" || text == "[x]"
-        || (text.starts_with("\\") && looks_like_task(text[1..]))
+        || read_fence(text) is .Some(_) || (text.starts_with("\\") && needs_slash(text[1..]))
 }
 
 /// Markdown doesn't read longer numbers than this.
@@ -223,7 +401,7 @@ pub struct Numbers { last: Vec<Option<u64>> = [] }
 /// The number a row has. For rows without one, it's 0.
 pub fn Numbers.next(mut n: Numbers, r: Row) -> u64 {
     // Blank lines don't end a list.
-    if r.plain() && r.text.len() == 0 { return 0 }
+    if r.blank() { return 0 }
     n.last.truncate(r.depth + 1)
     while n.last.len() <= r.depth { n.last.push(.None) }
     let .Number { from, step } = r.mark else { n.last[r.depth] = .None; return 0 }
@@ -238,7 +416,7 @@ fn find_lists(mut rows: Vec<Row>) {
     // For each level, the list there.
     let lists: Vec<Option<List>> = []
     for i in 0..rows.len() {
-        if rows[i].plain() && rows[i].text.len() == 0 { continue }
+        if rows[i].blank() { continue }
         let d = rows[i].depth
         lists.truncate(d + 1)
         while lists.len() <= d { lists.push(.None) }
@@ -258,13 +436,41 @@ fn find_lists(mut rows: Vec<Row>) {
 @derive(Copy)
 struct List { first: u64, last: u64, step: Option<u64> = .None }
 
-/// Which row line `line` of a note is. A fold line belongs to the row above it, and past the end
-/// it's the last row.
-pub fn row_of_line(text: str, line: u64) -> u64 {
+/// Which row line `line` of a note is, and where in that row's text the line starts. A fold line
+/// belongs to the row above it, and past the end it's the last row.
+pub fn row_of_line(text: str, line: u64) -> (u64, u64) {
+    let rows = read_note(text).rows
+    let first: u64 = 0
+    for i in 0..rows.len() {
+        let next = first + rows[i].size_in_file()
+        if line < next { return (i, if rows[i].is_code() && line > first { start_of(rows[i].text, line - first - 1) } else { 0 }) }
+        first = next
+    }
+    (std.num.max(rows.len(), 1) - 1, 0)
+}
+
+/// How many lines a row that was just read takes up.
+fn Row.size_in_file(r: Row) -> u64 { 1 + std.text.count(r.raw ?? "", "\n") + (if r.fold_line is .Some(_) { 1 } else { 0 }) }
+
+/// Where line `n` of some text starts, or its last line if there aren't that many.
+fn start_of(text: str, n: u64) -> u64 {
     let at: u64 = 0
-    let n: u64 = 0
-    while n <= line && at < text.len() { if text.byte(at) == '\n' { n += 1 }; at += 1 }
-    std.num.max(read_note(text[0..at]).rows.len(), 1) - 1
+    for _ in 0..n { let end = line_stop(text, at); if end == text.len() { return at }; at = end + 1 }
+    at
+}
+
+/// The lines of a note that are blocks of code, each from its first to one past its last. This is what
+/// decides where links don't count, so it has to agree with `read_note`.
+pub fn code_lines(text: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !text.contains("```") && !text.contains("~~~") { return out }
+    let first: u64 = 0
+    for r in read_note(text).rows {
+        let next = first + r.size_in_file()
+        if r.is_code() { out.push((first, next)) }
+        first = next
+    }
+    out
 }
 
 pub fn Outline.from_markdown(text: str) -> Outline {
@@ -288,20 +494,30 @@ pub fn Outline.copied(o: Outline) -> str {
 }
 
 /// Text from another app, where every line becomes a bullet: lists with other bullets or indents,
-/// or plain lines.
+/// or plain lines. Blocks of code stay blocks.
 pub fn rows_from_text(text: str) -> Vec<Row> {
     let rows: Vec<Row> = []
     let open: Vec<Open> = []
-    for raw in split_lines(text) {
-        let line = without_return(raw)
+    let lines = split_lines(text)
+    let next: u64 = 0
+    while next < lines.len() {
+        let i = next
+        next += 1
+        let line = without_return(lines[i])
         let body = line.trim_start()
         if body.starts_with("• ") { line = "${line[0..line.len() - body.len()]}- ${body["• ".len()..]}" }
         if line.trim().len() == 0 { continue }
         if line.trim() == FOLDED { let n = rows.len(); if n > 0 { rows[n - 1].folded = true }; continue }
         let l = read_line(line, open)
+        let mark: Mark = if l.mark is .Plain { .Bullet } else { l.mark }
+        let block = read_block(lines, i, l, l.around(open))
         open.truncate(l.depth)
         open.push(Open { column: l.column, width: 2, space: "" })
-        let mark: Mark = if l.mark is .Plain { .Bullet } else { l.mark }
+        if block is .Some(b) {
+            next = i + b.lines
+            rows.push(Row { id: rows.len(), depth: l.depth, text: b.text.clone(), mark, code: .Some(b.info.clone()) })
+            continue
+        }
         rows.push(Row { id: rows.len(), depth: l.depth, text: if l.mark is .Plain { l.text.trim_start() } else { l.text.clone() }, mark, task: l.task })
     }
     find_lists(mut rows)

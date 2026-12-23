@@ -171,28 +171,17 @@ fn Library.shortest(l: Library, i: u64, from: str) -> str {
 /// The links in some text, with the line each is on. Code is left alone.
 pub fn links_in(text: str) -> Vec<Pointer> {
     let out: Vec<Pointer> = []
-    let fenced = false
+    let code = code_lines(text)
+    let k: u64 = 0
     let n: u64 = 0
     for line in split_lines(text) {
-        if is_fence(line) { fenced = !fenced }
-        else if !fenced {
+        if k < code.len() && n >= code[k].1 { k += 1 }
+        if k == code.len() || n < code[k].0 {
             for l in read_inline(line, .None).links { if l.target is .Note(to) { out.push(Pointer { to: to.clone(), line: n }) } }
         }
         n += 1
     }
     out
-}
-
-/// Whether a line starts or ends a block of code, on its own or after a bullet or number.
-pub fn is_fence(line: str) -> bool {
-    let body = line.trim_start()
-    let (mark, size) = mark_of(body)
-    if !(mark is .Plain) && size < body.len() { body = body[size..].trim_start() }
-    if body.starts_with("~~~") { return true }
-    let ticks: u64 = 0
-    while ticks < body.len() && body.byte(ticks) == '`' { ticks += 1 }
-    // With more after the code, as in ```this```, it's only code inside a line.
-    ticks >= 3 && !body[ticks..].contains("`")
 }
 
 /// Lines in other notes that link to this one.
@@ -294,15 +283,17 @@ pub fn Library.moved(l: Library, moves: Vec<(u64, str)>, folder: Option<(str, st
 fn relink(was: Library, now: Library, i: u64, folder: Option<(str, str)>) -> str needs { std.sys.Fs } {
     let text = was.notes[i].text
     let out: str = ""
-    let fenced = false
+    let code = code_lines(text)
+    let k: u64 = 0
+    let n: u64 = 0
     let at: u64 = 0
     while at < text.len() {
         let end = at
         while end < text.len() && text.byte(end) != '\n' { end += 1 }
         let line = text[at..end]
         let from: u64 = 0
-        if is_fence(line) { fenced = !fenced }
-        else if !fenced {
+        if k < code.len() && n >= code[k].1 { k += 1 }
+        if k == code.len() || n < code[k].0 {
             for l in read_inline(line, .None).links {
                 let .Note(to) = l.target else { continue }
                 let path = line.byte(l.place.from - 1) == '('
@@ -315,6 +306,7 @@ fn relink(was: Library, now: Library, i: u64, folder: Option<(str, str)>) -> str
         out.push(line[from..])
         if end < text.len() { out.push("\n") }
         at = end + 1
+        n += 1
     }
     out
 }

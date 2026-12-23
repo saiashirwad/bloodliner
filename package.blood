@@ -3,7 +3,7 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "bloodliner.main"
-    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }]
+    deps: [Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "fuzzy", source: .Blood }, Dep { name: "syntax", source: .Blood }, Dep { name: "ui.desktop", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
         symbols: ["bloodliner_picture_*", "bloodliner_file_*"]
         macos: Link {

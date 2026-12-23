@@ -34,6 +34,8 @@ fn trouble_with(text: str) -> str {
     // In a very long file, a few hundred rows are enough.
     let i: u64 = 0
     while i < o.rows.len() {
+        // The first line of code in an empty block has nowhere to go but a new line.
+        if o.rows[i].is_code() && o.rows[i].text.is_empty() { i += 1; continue }
         o.go(i, 0)
         let new = "${o.rows[i].text}, changed"
         o.type_text(move new, 0, true)

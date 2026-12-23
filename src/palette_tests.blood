@@ -98,7 +98,7 @@ test "with nothing typed, recent notes come first and then every command" {
     for name in ["A", "B", "Work/C"] { l.put(name, "- text\n", Stamp {}) }
     let p = Palette.open(.Find, l, ["Work/C", "Gone", "A", "a"])
     assert opens(p.list[0]) == "Work/C" && opens(p.list[1]) == "A"
-    assert p.list.len() == 2 + 28
+    assert p.list.len() == 2 + 30
     assert p.list[2].act == .Some(.Run { command: .NewNote }) && p.list[2].side == "⌘N"
 }
 

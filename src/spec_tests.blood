@@ -1,17 +1,23 @@
 /// The rules of the outline, and a proof that the code follows them.
 ///
-/// `laws` says in plain words what each command may and may not do. The test at the bottom starts
-/// from a single row and tries every command in every state it can reach, with outlines of up to
-/// `ROWS` rows: every shape, fold, selection, zoom and caret position. It runs the real `Outline`,
-/// not a model of it, so nothing is sampled and nothing is assumed.
+/// `laws` says in plain words what each command may and may not do. The tests at the bottom start
+/// from a single row and try every command in every state they can reach, with outlines of up to
+/// `ROWS` rows, or `CODE_ROWS` when there can be code in them: every shape, fold, selection, zoom and
+/// caret position. It runs the real `Outline`, not a model of it, so nothing is sampled and nothing
+/// is assumed.
 namespace bloodliner.spec
 
 const ROWS: u64 = 4
+const CODE_ROWS: u64 = 3
 
 /// Everything about a row that can change what a command does to it. Numbers aren't here, because
 /// they're bullets as far as nesting goes.
 @derive(Copy, Eq, Hash, Show)
-struct Shape { depth: u64, folded: bool, empty: bool, plain: bool }
+struct Shape { depth: u64, folded: bool, empty: bool, plain: bool, code: Code }
+
+/// `Done` is code that ends in two empty lines, so the next Enter leaves it.
+@derive(Copy, Eq, Hash, Show)
+enum Code { No, Yes, Done }
 
 /// An outline with what can't matter left out: which row is which, and what the text says.
 @derive(Eq, Hash, Show)
@@ -31,15 +37,17 @@ enum Command {
     Esc, SelectAll, Next(bool), Reach(bool)
     Enter, Backspace, Delete, Tab, ShiftTab, Move(bool), Drop { to: u64, depth: u64 }
     Fold(bool), ZoomIn, ZoomOut, CopyPaste, Task, Plain, ForwardDelete
+    Code, Leave(bool)
 }
 
-fn commands() -> Vec<Command> {
+fn commands(rows: u64, code: bool) -> Vec<Command> {
     let out: Vec<Command> = [
         .Up, .Down, .Back, .Forward, .Esc, .SelectAll, .Next(true), .Next(false), .Reach(true), .Reach(false)
         .Enter, .Backspace, .Delete, .Tab, .ShiftTab, .Move(true), .Move(false)
         .Fold(true), .Fold(false), .ZoomIn, .ZoomOut, .CopyPaste, .Task, .Plain, .ForwardDelete
     ]
-    for to in 0..(ROWS + 1) { for depth in 0..ROWS { out.push(.Drop { to, depth }) } }
+    for to in 0..(rows + 1) { for depth in 0..rows { out.push(.Drop { to, depth }) } }
+    if code { out.push(.Code); out.push(.Leave(true)); out.push(.Leave(false)) }
     out
 }
 
@@ -69,11 +77,13 @@ fn run(mut o: bloodliner.Outline, c: Command) {
         .Task => o.cycle_task()
         .Plain => o.set_mark(.Plain)
         .ForwardDelete => if selecting { o.delete() } else { o.join_next() }
+        .Code => o.toggle_code("")
+        .Leave(down) => if !selecting && o.rows[o.at].is_code() { o.leave_code(down) }
     }
 }
 
 /// What a row is, apart from where it sits.
-fn same_row(a: bloodliner.Row, b: bloodliner.Row) -> bool { a.id == b.id && a.text == b.text && a.mark == b.mark }
+fn same_row(a: bloodliner.Row, b: bloodliner.Row) -> bool { a.id == b.id && a.text == b.text && a.mark == b.mark && a.code == b.code }
 
 fn same_rows(a: Vec<bloodliner.Row>, b: Vec<bloodliner.Row>) -> bool {
     if a.len() != b.len() { return false }
@@ -96,6 +106,9 @@ fn laws(a: bloodliner.Outline, c: Command, b: bloodliner.Outline) -> str {
     // nothing is inside plain text.
     if b.rows.len() == 0 || b.rows[0].depth != 0 { return "a proper tree" }
     for i in 1..b.rows.len() { if b.rows[i].depth > b.rows[i - 1].holds() { return "a proper tree" } }
+
+    // Only code has more than one line.
+    for r in b.rows { if r.text.contains("\n") && !r.is_code() { return "a row is one line" } }
 
     // What you're editing, and everything you've selected from or to, is on screen.
     if !on_screen(b, b.at) || (b.from is .Some(f) && !on_screen(b, f)) { return "you can see what you're doing" }
@@ -163,8 +176,16 @@ fn laws(a: bloodliner.Outline, c: Command, b: bloodliner.Outline) -> str {
         if (down && end < bottom) || (!down && first > top) { return "every reach shows" }
     }
 
+    // Turning rows into code and leaving code keep every word.
+    if c is .Code | .Leave && words(a) != words(b) { return "code keeps every word" }
+
+    // In code, Enter only touches the code, until it leaves it. Then there's one more row.
+    if c is .Enter && !a.selecting() && a.rows[a.at].is_code() {
+        if words(a) != words(b) || b.rows.len() > a.rows.len() + 1 { return "Enter in code only adds lines" }
+    }
+
     // Enter at the start of a row makes room above it, and Backspace takes that away again.
-    if c is .Enter && edited && !a.selecting() && a.caret == 0 && a.rows[a.at].text.len() > 0 && a.page() != .Some(a.at) {
+    if c is .Enter && edited && !a.selecting() && !a.rows[a.at].is_code() && a.caret == 0 && a.rows[a.at].text.len() > 0 && a.page() != .Some(a.at) {
         let back = b.clone()
         back.join()
         if !same_rows(back.rows, a.rows) || back.at != a.at { return "Backspace undoes Enter at the start" }
@@ -192,9 +213,16 @@ fn laws(a: bloodliner.Outline, c: Command, b: bloodliner.Outline) -> str {
     for i in 0..b.rows.len() {
         let folded = b.rows[i].folded && b.has_children(i)
         if read.rows[i].depth != b.rows[i].depth { return "saving loses nothing" }
-        if read.rows[i].text != b.rows[i].text || read.rows[i].mark != b.rows[i].mark || read.rows[i].folded != folded { return "saving loses nothing" }
+        if read.rows[i].text != b.rows[i].text || read.rows[i].code != b.rows[i].code || read.rows[i].mark != b.rows[i].mark || read.rows[i].folded != folded { return "saving loses nothing" }
     }
     ""
+}
+
+/// What's written, whatever it's in.
+fn words(o: bloodliner.Outline) -> u64 {
+    let n: u64 = 0
+    for r in o.rows { n += std.text.count(r.text, "row") }
+    n
 }
 
 /// Whether the outermost chosen rows are all on one level.
@@ -231,19 +259,19 @@ fn story(p: verify.Proof<Command>) -> str {
 }
 
 @derive(Copy)
-struct Rules {}
+struct Rules { rows: u64, code: bool }
 
 impl verify.Model<State, Command> for Rules {
     fn init(_m: Self, mut out: Vec<State>) { out.push(shrink(bloodliner.Outline {}, "")) }
 
-    fn actions(_m: Self, _s: State, mut out: Vec<Command>) { for c in commands() { out.push(c) } }
+    fn actions(m: Self, _s: State, mut out: Vec<Command>) { for c in commands(m.rows, m.code) { out.push(c) } }
 
-    fn step(_m: Self, s: State, c: Command) -> Option<State> {
+    fn step(m: Self, s: State, c: Command) -> Option<State> {
         if s.broken != "" { return .None }
         let before = grow(s)
         let after = before.clone()
         run(mut after, c)
-        if after.rows.len() > ROWS { return .None }
+        if after.rows.len() > m.rows { return .None }
         .Some(shrink(after, laws(before, c, after)))
     }
 
@@ -259,7 +287,8 @@ fn grow(s: State) -> bloodliner.Outline {
     for i in 0..s.rows.len() {
         let r = s.rows[i]
         let mark: bloodliner.Mark = if r.plain { .Plain } else { .Bullet }
-        rows.push(bloodliner.Row { id: i, depth: r.depth, folded: r.folded, mark, text: if r.empty { "" } else { "row" } })
+        let code: Option<str> = if r.code is .No { .None } else { .Some("") }
+        rows.push(bloodliner.Row { id: i, depth: r.depth, folded: r.folded, mark, code: move code, text: if r.empty { "" } else if r.code is .Done { "row\n\n" } else { "row" } })
     }
     let n = rows.len()
     let caret: u64 = if s.at_start { 0 } else { rows[s.at].text.len() }
@@ -270,20 +299,24 @@ fn shrink(o: bloodliner.Outline, broken: str) -> State {
     let rows: Vec<Shape> = []
     for i in 0..o.rows.len() {
         let r = o.rows[i]
-        rows.push(Shape { depth: r.depth, folded: r.folded && o.has_children(i), empty: r.text.len() == 0, plain: r.plain() })
+        let code: Code = if !r.is_code() { .No } else if r.text.ends_with("\n\n") { .Done } else { .Yes }
+        rows.push(Shape { depth: r.depth, folded: r.folded && o.has_children(i), empty: r.text.trim().len() == 0, plain: r.plain(), code })
     }
     State { rows: move rows, at: o.at, from: o.from, zoom: o.page(), at_start: o.caret == 0, broken: broken.clone() }
 }
 
-test "every law holds for every command in every small outline" {
-    let spec = verify.spec<Rules, State, Command>(Rules {})
-    let found = spec.try_explore(.{ name: "outline" })
+fn prove(rules: Rules, least: u64) needs { std.test.Asserts } {
+    let found = verify.spec<Rules, State, Command>(rules).try_explore(.{ name: "outline" })
     if found.verdict is .Proved { stats: .Graph { states, edges, .. } } {
         // If this drops, some outlines have become unreachable and are no longer being checked.
-        assert states > 1000
+        assert states > least
         let _ = dbg("proved: ${states} states, ${edges} steps")
     } else {
         let _ = dbg(story(found.verdict))
         assert false
     }
 }
+
+test "every law holds for every command in every small outline" { prove(Rules { rows: ROWS, code: false }, 1000) }
+
+test "every law holds with code in it too" { prove(Rules { rows: CODE_ROWS, code: true }, 1000) }
