@@ -24,7 +24,7 @@ That builds Bloodliner.app and puts it in Applications. To try it on another fol
 - **Outline:** rows inside rows. Fold them, move them, look at just one, or select several and change them together.
 - **Links:** type `[[` to link to a note. Each note lists what links to it, and links keep working when you rename or move notes.
 - **Formatting:** bold, italic, code, highlights, headings, quotes, numbered lists, to-dos and #tags. You see the result, and the Markdown shows only where you're typing.
-- **Pictures:** paste one and it's saved next to the note.
+- **Pictures:** paste one, or drop it on the window. It's saved next to the note.
 - **Folders:** drag notes between them in the sidebar.
 - **⌘K:** finds notes, words inside notes, and everything the app can do.
 - **Other apps:** edit the same files anywhere. Changes show up within seconds, and if both of you changed a note, both versions are kept.
@@ -57,7 +57,8 @@ That builds Bloodliner.app and puts it in Applications. To try it on another fol
 | `library.blood`, `sync.blood` | The folder of notes, its links, and changes made by other apps |
 | `page.blood`, `wrap.blood` | Where everything on the page goes |
 | `app.blood` | What every key, click and message does |
-| `draw.blood`, `sidebar.blood`, `palette.blood`, `suggest.blood`, `pictures.blood` | What you see |
+| `draw.blood`, `sidebar.blood`, `palette.blood`, `suggest.blood`, `pictures.blood`, `emoji.blood` | What you see |
+| `files.blood` | Saving without losing a file's tags or dates, and files dropped on the window |
 | `main.blood` | The window |
 
 `blood test` runs the tests. Two of them are proofs. `spec_tests.blood` tries every command in every outline of up to four rows, and `sync_tests.blood` tries every order in which you, another app and saving can take turns. Most of the rest make up random notes and edits. To try thousands:
