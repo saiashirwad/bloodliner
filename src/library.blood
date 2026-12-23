@@ -67,7 +67,7 @@ pub fn clean_name(typed: str) -> Option<str> {
         if out.len() > 0 { out.push("/") }
         out.push(clean.trim())
     }
-    if out.ends_with(".md") { out = out[0..out.len() - 3].clone() }
+    if out.ends_with(".md") { out = out[0..out.len() - 3].trim_end() }
     if out.len() == 0 { .None } else { .Some(move out) }
 }
 

@@ -185,3 +185,5 @@ test "code on one line doesn't hide the links below it" {
     assert links_in("```code```\n[[Plan]]\n").len() == 1
     assert links_in("* ```\n  [[Plan]]\n  ```\n[[A]]\n1. ```\n[[B]]\n```\n").len() == 1
 }
+
+test "names never end in a space" { assert clean_name("Plan .md") == .Some("Plan") && clean_name("a/ .md ") == .Some("a/md") }
