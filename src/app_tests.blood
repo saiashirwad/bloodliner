@@ -403,6 +403,24 @@ test "whatever anyone does, everything stays in step and nothing they wrote is l
 
 // What people do
 
+test "writing a list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "")?
+        let b = Bench.open("Plan")?
+        b.say("Buy")
+        b.key(.Enter); b.key(.Tab)
+        b.say("milk")
+        b.key(.Enter)
+        b.say("eggs 🥚")
+        b.key(.Enter); b.key(.Enter)
+        b.say("[] Cook")
+        b.key(.Enter); b.key(.Enter)
+        b.say("Rest")
+        b.wait(400)
+        assert says("Plan") == "- Buy\n  - milk\n  - eggs 🥚\n- [ ] Cook\n- Rest\n"
+    }
+}
+
 test "a link to a new note makes one, and both know about each other" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Work/Plan", "")?
@@ -470,6 +488,23 @@ test "going back and forward keeps your place, and skips notes that are gone" {
     }
 }
 
+test "renaming a note that others link to" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- [[Plan]] and [the plan](Plan.md)\n")?
+        let b = Bench.open("Plan")?
+        b.say(" b")
+        b.cmd('r')
+        b.send(.Commit { text: "Big plan" })
+        b.key(.Enter)
+        assert b.stage.app.name == "Big plan" && says("Plan") == "(nothing)" && says("Big plan") == "- a b\n"
+        assert says("Ideas") == "- [[Big plan]] and [the plan](Big%20plan.md)\n"
+        b.say("!")
+        b.wait(400)
+        assert says("Big plan") == "- a b!\n"
+    }
+}
+
 test "dragging a note into a folder in the sidebar" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- see [[Ideas]]\n")?
@@ -489,6 +524,175 @@ test "dragging a note into a folder in the sidebar" {
     }
 }
 
+test "deleting a note and a folder" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Work/A", "- b\n")?
+        put("Work/B", "- c\n")?
+        let b = Bench.open("Plan")?
+        b.stage.app.open("Work/A")
+        b.give(.Look)
+        b.run(.Delete)
+        assert b.stage.app.name == "Plan" && says("Work/A") == "(nothing)" && std.sys.Fs.read_text("/trash/1")? == "- b\n"
+        b.stage.app.open("Work/B")
+        b.give(.Look)
+        b.say("!")
+        let (x, y) = b.at_side("Work", true)
+        b.send(.Move { x, y })
+        b.click(218.0, y)
+        assert b.stage.app.sidebar.menu is .Some(_)
+        b.key(.Up); b.key(.Enter)
+        assert b.stage.app.name == "Plan" && b.stage.app.library.folders.len() == 0 && std.sys.Fs.read_text("/trash/2/B.md")? == "- c!\n"
+        b.say("?")
+        b.cmd('[')
+        assert b.stage.app.name == "Plan" && b.rows() == "- a?\n"
+    }
+}
+
+test "today's note" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.cmd('d')
+        b.say("Hi")
+        b.wait(400)
+        assert b.stage.app.name == "Journal/1970-01-01" && says("Journal/1970-01-01") == "- Hi\n"
+        b.cmd('d')
+        assert b.rows() == "- Hi\n" && b.stage.app.back == ["Plan"]
+    }
+}
+
+test "selecting rows with Shift, then moving, copying, pasting and deleting them" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- b\n  - c\n- d\n- e\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Down)
+        b.key(.Down, ui.Mods { shift: true })
+        assert b.stage.app.outline.chosen() == (1, 3)
+        b.key(.Down, ui.Mods { shift: true })
+        assert b.stage.app.outline.chosen() == (1, 4)
+        b.key(.Down, ui.Mods { opt: true })
+        assert b.rows() == "- a\n- e\n- b\n  - c\n- d\n"
+        b.cmd('c')
+        assert b.clip == "- b\n  - c\n- d\n"
+        b.key(.Backspace)
+        assert b.rows() == "- a\n- e\n" && b.here() == "e"
+        b.cmd('v')
+        assert b.rows() == "- a\n- e\n- b\n  - c\n- d\n" && b.stage.app.outline.chosen() == (2, 5)
+        b.cmd('z'); b.cmd('z'); b.cmd('z')
+        b.key(.Escape)
+        b.wait(400)
+        assert says("Plan") == "- a\n- b\n  - c\n- d\n- e\n"
+    }
+}
+
+test "selecting rows with the mouse" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- aaaa\n- bbbb\n- cccc\n")?
+        let b = Bench.open("Plan")?
+        b.drag(b.at_text(0, 2), b.at_text(1, 2))
+        assert b.stage.app.outline.chosen() == (0, 2) && b.stage.app.outline.selecting()
+        b.cmd('x')
+        assert b.rows() == "- cccc\n" && b.clip == "- aaaa\n- bbbb\n"
+        b.cmd('z')
+        // A click, and then one further down with Shift.
+        b.click(b.at_text(0, 1).0, b.at_text(0, 1).1)
+        let a = b.stage.app
+        let (x, y) = b.at_text(2, 1)
+        b.give(.Down { x: x - a.page_x(), y: y - STRIP, mods: ui.Mods { shift: true }, ns: b.now })
+        b.give(.Up)
+        assert b.stage.app.outline.chosen() == (0, 3) && b.stage.app.outline.selecting()
+        b.click(b.at_text(1, 2).0, b.at_text(1, 2).1)
+        assert !b.stage.app.outline.selecting() && b.here() == "bbbb" && b.stage.app.outline.caret == 2
+    }
+}
+
+test "dragging a bullet" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n  - b\n- c\n- d\n")?
+        let b = Bench.open("Plan")?
+        let to = b.at_bullet(3)
+        b.drag(b.at_bullet(0), (to.0, to.1 + 12.0))
+        b.wait(400)
+        assert says("Plan") == "- c\n- d\n- a\n  - b\n"
+        b.cmd('z')
+        b.wait(400)
+        assert says("Plan") == "- a\n  - b\n- c\n- d\n"
+        // Escape while it's in the air puts it back.
+        let from = b.at_bullet(2)
+        b.send(.Down { x: from.0, y: from.1 })
+        b.send(.Move { x: from.0, y: from.1 - 40.0 })
+        b.key(.Escape)
+        b.send(.Up { x: from.0, y: from.1 - 40.0 })
+        assert b.rows() == "- a\n  - b\n- c\n- d\n"
+    }
+}
+
+test "checking a box leaves the caret where it was" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- abc\n- [ ] b\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left)
+        let (x, y) = b.at_text(1, 0)
+        b.click(x - 14.0, y)
+        b.say("-")
+        b.wait(400)
+        assert says("Plan") == "- ab-c\n- [x] b\n"
+        b.click(x - 14.0, y)
+        b.key(.Enter, ui.Mods { cmd: true })
+        assert b.rows() == "- [ ] ab-c\n- [ ] b\n"
+    }
+}
+
+test "zooming in and out" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n  - b\n    - c\n- d\n")?
+        let b = Bench.open("Plan")?
+        b.click(b.at_bullet(1).0, b.at_bullet(1).1)
+        assert b.stage.app.page.rows.len() == 2 && b.stage.app.page.crumbs.len() == 2 && b.here() == "b"
+        b.key(.Enter)
+        b.say("new")
+        b.cmd(',')
+        assert b.here() == "b" && b.stage.app.outline.page() == .Some(0)
+        let a = b.stage.app
+        b.click(a.page_x() + a.page.crumbs[0].x + 5.0, STRIP + 48.0)
+        assert b.stage.app.outline.zoom is .None && b.stage.app.page.rows.len() == 5
+        b.wait(400)
+        assert says("Plan") == "- a\n  - b\n    - new\n    - c\n- d\n"
+    }
+}
+
+test "folding" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n  - b\n- c\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Down)
+        let (x, y) = b.at_bullet(0)
+        b.click(x - 14.0, y)
+        assert b.here() == "a" && b.stage.app.page.rows.len() == 2
+        b.wait(400)
+        assert says("Plan") == "- a\n  collapsed:: true\n  - b\n- c\n"
+        b.key(.Down)
+        assert b.here() == "c"
+        b.key(.Up)
+        b.key(.Down, ui.Mods { cmd: true })
+        b.wait(400)
+        assert says("Plan") == "- a\n  - b\n- c\n"
+    }
+}
+
+test "bold on selected text, and off again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- one two\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left, ui.Mods { opt: true, shift: true })
+        b.cmd('b')
+        assert b.rows() == "- one **two**\n" && b.stage.app.field.selected() == "two"
+        b.cmd('b')
+        assert b.rows() == "- one two\n" && b.stage.app.field.selected() == "two"
+    }
+}
+
 test "pasting an address over selected words, and words with spaces around them" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- see this\n")?
@@ -501,6 +705,47 @@ test "pasting an address over selected words, and words with spaces around them"
         b.clip = "please "
         b.cmd('v')
         assert b.rows() == "- please see [this](https://a.b/c)\n"
+    }
+}
+
+test "pasting a picture" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work/Plan", "- a\n")?
+        let b = Bench.open("Work/Plan")?
+        b.give(.PastePicture { png: [1, 2, 3] })
+        b.wait(400)
+        assert says("Work/Plan") == "- a\n- ![Plan 1](assets/Plan%201.png)\n" && std.sys.Fs.read("$HOME/Work/assets/Plan 1.png")? == [1, 2, 3]
+        b.key(.Enter)
+        b.say("after")
+        assert b.rows() == "- a\n- ![Plan 1](assets/Plan%201.png)\n- after\n"
+    }
+}
+
+test "searching for words lands on their row, even one that's folded away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- x\n  collapsed:: true\n  - y\n\n  - the needle is here\n- z\n")?
+        let b = Bench.open("Plan")?
+        b.cmd('k')
+        b.send(.Commit { text: "needle" })
+        b.key(.Enter)
+        assert b.stage.app.name == "Ideas" && b.here() == "the needle is here" && b.stage.app.palette is .None
+        b.say("!")
+        assert b.here() == "the needle is here!"
+    }
+}
+
+test "clicking a tag looks for it, and Escape comes back to the same place" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- abc\n- see #tag\n")?
+        put("Ideas", "- #tag here\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left)
+        b.click(b.at_text(1, 6).0, b.at_text(1, 6).1)
+        assert b.stage.app.palette is .Some(p) && p.field.value == "#tag" && p.list.len() == 2
+        b.key(.Escape)
+        b.say("-")
+        assert b.rows() == "- ab-c\n- see #tag\n"
     }
 }
 
