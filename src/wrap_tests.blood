@@ -175,3 +175,32 @@ test "wrapped text fits, keeps every letter, and has a caret stop at every one" 
         k = next
     }
 }
+
+/// What's on each line, with room for this many letters.
+fn lines_of(text: str, letters: f32) -> str {
+    let f = flow(text, read_inline(text, .None).pieces, Widths { letter: 1.0 }, 1.0, letters)
+    let out: Vec<str> = [("") for _ in f.lines]
+    for r in f.runs { out[r.line].push(text[r.from..r.to]) }
+    std.text.join(out, "|")
+}
+
+test "words go on the next line when they don't fit, and only long ones are broken" {
+    let cases = [
+        ("one two three", 7.0f32, "one two |three"), ("one two three", 6.0, "one |two |three"), ("one two", 7.0, "one two"), ("abcdefgh", 3.0, "abc|def|gh")
+        ("ab cdefgh i", 3.0, "ab |cde|fgh |i"), ("abc", 0.5, "a|b|c"), ("a   b", 1.0, "a   |b"), ("**ab** cd", 2.0, "ab |cd"), ("ab ** cd", 2.0, "ab |** |cd"), ("", 5.0, "")
+    ]
+    for (text, letters, want) in cases { assert lines_of(text, letters) == want }
+}
+
+test "letters that haven't been measured get a fair guess" {
+    let w = Widths { letter: 0.5 }
+    w.odd.insert("é", 0.7)
+    assert w.of("é") == 0.7 && w.of("→") == 0.5 && w.of("日") == 1.0 && w.of("（") == 1.0 && w.of("👩🏽‍💻") == 1.36 && w.of("ü") == 0.5
+}
+
+test "a click finds the nearest place on its own line" {
+    let text = "ab cd"
+    let f = flow(text, read_inline(text, .None).pieces, Widths { letter: 1.0 }, 1.0, 2.0)
+    assert [f.nearest(0, x) for x in [0.0f32, 0.4, 0.6, 9.0]] == [0, 0, 1, 2] && [f.nearest(1, x) for x in [0.0f32, 1.2, 9.0]] == [3, 4, 5]
+    assert f.find(3).line == 1 && f.find(3).x == 0.0 && f.find(99).at == 5
+}

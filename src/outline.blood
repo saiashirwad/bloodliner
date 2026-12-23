@@ -11,10 +11,18 @@ pub enum Task { None, Todo, Done }
 pub enum Mark {
     Bullet
     /// In a list that starts at `from` and counts up by `step`. That's 0 in files where every number
-    /// is the same, which some people do on purpose.
+    /// is the same, which some people do on purpose. `RESTART` means it doesn't count on from the
+    /// row above at all: it's `from`, and the rows after it count on from there.
     Number { from: u64, step: u64 }
     /// Nothing: a heading, a paragraph or a blank line. Other rows can't go inside it.
     Plain
+}
+
+pub const RESTART: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// The mark for a new row next to one with this mark. It counts on, even from a row that didn't.
+fn Mark.next(m: Mark) -> Mark {
+    if m is .Number { from, step } && step == RESTART { .Number { from, step: 1 } } else { m }
 }
 
 /// One line of the outline. Its children are the deeper rows right below it.
@@ -28,6 +36,8 @@ pub struct Row {
     folded: bool = false
     /// The line of the file it came from, which is written back as it was unless the row changes.
     raw: Option<str> = .None
+    /// The same for the line below it that says it's folded, if the file has one.
+    fold_line: Option<str> = .None
 }
 
 pub fn Row.plain(r: Row) -> bool { r.mark is .Plain }
@@ -142,26 +152,36 @@ fn Outline.bounds(o: Outline) -> (u64, u64) {
 
 // Moving the caret
 
-/// Edits row `i`. `caret` can be any offset: it snaps back to the start of a character.
+/// Edits row `i`. `caret` can be any offset: it snaps back to the start of a letter.
 pub fn Outline.go(mut o: Outline, i: u64, caret: u64) {
     o.at = i
     o.from = .None
-    let text = o.rows[i].text
-    o.caret = text.floor_char_boundary(std.num.min(caret, text.len()))
+    o.caret = letter_at(o.rows[i].text, caret)
     o.typing = false
+}
+
+/// Where the letter at byte `at` starts. One letter can be many characters, as in 👩🏽‍💻.
+fn letter_at(text: str, at: u64) -> u64 {
+    let k = text.floor_char_boundary(std.num.min(at, text.len()))
+    if k == 0 || k == text.len() { return k }
+    let start = text.prev_grapheme(k)
+    if text.next_grapheme(start) > k { start } else { k }
 }
 
 fn Outline.go_end(mut o: Outline, i: u64) { let end = o.rows[i].text.len(); o.go(i, end) }
 
-/// Goes to row `i` wherever it is, opening what it's inside and zooming out if it has to.
+/// Goes to row `i`. If it's folded away or on another page, it's brought back on screen first.
 pub fn Outline.show(mut o: Outline, i: u64) {
-    if o.page() is .Some(p) && (i < p || i >= o.end_of(p)) { o.zoom = .None }
-    o.reveal(i)
+    if !o.visible().contains(i) {
+        if o.page() is .Some(p) && (i < p || i >= o.end_of(p)) { o.zoom = .None }
+        o.reveal(i)
+    }
     o.go_end(i)
 }
 
+/// The same, by id. It does nothing if that's where you are.
 pub fn Outline.pick(mut o: Outline, id: u64) {
-    if o.find(id) is .Some(i) && (i != o.at || o.from is .Some(_)) { o.go_end(i) }
+    if o.find(id) is .Some(i) && (i != o.at || o.from is .Some(_)) { o.show(i) }
 }
 
 pub fn Outline.up(mut o: Outline) { let caret = o.caret; if o.above(o.at) is .Some(i) { o.go(i, caret) } }
@@ -241,11 +261,15 @@ pub fn Outline.zoom_out(mut o: Outline) {
     o.go_end(p)
 }
 
-/// Zooms to a row by id, or all the way out.
+/// Zooms to a row by id, or all the way out. That's also what happens if the row is gone or can't
+/// have anything inside it.
 pub fn Outline.zoom_to(mut o: Outline, id: Option<u64>) {
     let here = o.page() ?? o.at
-    o.zoom = id
-    if id is .Some(want) && o.find(want) is .Some(i) { o.go_end(i) } else { o.reveal(here); o.go_end(here) }
+    let goal: Option<u64> = if id is .Some(want) { o.find(want) } else { .None }
+    o.zoom = if goal is .Some(i) && !o.rows[i].plain() { id } else { .None }
+    let to = goal ?? here
+    if o.zoom is .None { o.reveal(to) }
+    o.go_end(to)
 }
 
 // Undo
@@ -283,13 +307,34 @@ pub fn Outline.redo(mut o: Outline) {
 
 // Editing one row
 
-/// The row's text after a keystroke. A run of typing is one undo step until `new_step`.
+/// The row's text after a keystroke. A run of typing is one undo step until `new_step`. A row is one
+/// line, so a line break in the text becomes a space.
 pub fn Outline.type_text(mut o: Outline, move text: str, caret: u64, new_step: bool) {
     if !o.typing || new_step { o.remember() }
-    o.rows[o.at].text = move text
+    let here = o.at
+    // A blank line doesn't end a numbered list and words do, but typing them shouldn't renumber it.
+    let next: Option<u64> = if o.rows[here].plain() && o.rows[here].text.is_empty() != text.is_empty() { o.list_below(here) } else { .None }
+    let number = if next is .Some(k) { o.number_of(k) } else { 0 }
+    o.rows[here].text = if text.contains("\n") || text.contains("\r") { text.replace("\n", " ").replace("\r", " ") } else { move text }
+    if next is .Some(k) && o.number_of(k) != number { o.rows[k].mark = .Number { from: number, step: RESTART } }
     o.caret = caret
     o.typing = true
     o.rev += 1
+}
+
+/// The numbered row that comes next after a plain one, with only blank lines between.
+fn Outline.list_below(o: Outline, i: u64) -> Option<u64> {
+    for k in i + 1..o.rows.len() {
+        if o.rows[k].mark is .Number { .. } { return .Some(k) }
+        if !o.rows[k].plain() || o.rows[k].text.len() > 0 { return .None }
+    }
+    .None
+}
+
+fn Outline.number_of(o: Outline, i: u64) -> u64 {
+    let numbers = Numbers {}
+    for k in 0..i { let _ = numbers.next(o.rows[k]) }
+    numbers.next(o.rows[i])
 }
 
 /// Enter. The text after the caret moves to a new row, which goes inside this one if this one has
@@ -308,7 +353,7 @@ pub fn Outline.split(mut o: Outline) {
         let last = end == o.rows.len() || o.rows[end].depth < depth
         if last && depth > o.floor() {
             // It becomes the same kind of row as the one it was in.
-            let outer = if o.parent_of(here) is .Some(p) { o.rows[p].mark } else { mark }
+            let outer = if o.parent_of(here) is .Some(p) { o.rows[p].mark.next() } else { mark }
             o.outdent()
             if o.rows[here].depth < depth { o.rows[here].mark = outer }
             return
@@ -318,7 +363,7 @@ pub fn Outline.split(mut o: Outline) {
     o.remember()
     if o.caret == 0 && !empty && !heading {
         o.insert(here, depth, "")
-        o.rows[here].mark = mark
+        o.rows[here].mark = mark.next()
         o.go(here + 1, 0)
         return
     }
@@ -329,7 +374,7 @@ pub fn Outline.split(mut o: Outline) {
     let like: Mark = if !inside { mark } else if o.has_children(here) && !o.rows[to].plain() { o.rows[to].mark } else { .Bullet }
     o.rows[here].text = move head
     o.insert(to, if inside { depth + 1 } else { depth }, move tail)
-    o.rows[to].mark = like
+    o.rows[to].mark = like.next()
     if tasks { o.rows[to].task = .Todo }
     o.go(to, 0)
 }
@@ -383,7 +428,10 @@ pub fn Outline.delete(mut o: Outline) {
     if first < top { return }
     o.remember()
     let to = o.above(first) ?? 0
-    for _ in first..end { let _ = o.rows.try_remove(first) }
+    // To the bottom and off: taking rows out one by one is slow when there are thousands.
+    let rest = o.rows.len() - (end - first)
+    o.swap(first, end, o.rows.len())
+    o.rows.truncate(rest)
     if o.rows.len() == 0 { o.insert(0, 0, "") }
     o.go_end(to)
 }
@@ -533,8 +581,9 @@ pub fn Outline.autoformat(mut o: Outline) {
     o.caret = 0
 }
 
-/// Clicking a checkbox.
+/// Clicking a checkbox. Plain text doesn't have one.
 pub fn Outline.check(mut o: Outline, i: u64) {
+    if o.rows[i].plain() { return }
     o.remember()
     o.rows[i].task = if o.rows[i].task is .Done { .Todo } else { .Done }
 }
@@ -556,14 +605,12 @@ pub fn Outline.paste(mut o: Outline, move new: Vec<Row>) {
         to = here
     }
     let count = new.len()
-    let k = to
+    let bottom = o.rows.len()
     for r in new {
-        o.insert(k, depth + r.depth, r.text.clone())
-        o.rows[k].task = r.task
-        o.rows[k].folded = r.folded
-        o.rows[k].mark = r.mark
-        k += 1
+        o.rows.push(Row { id: o.next_id, depth: depth + r.depth, text: r.text.clone(), mark: r.mark, task: r.task, folded: r.folded })
+        o.next_id += 1
     }
+    o.swap(to, bottom, bottom + count)
     let last = to
     for i in o.visible() { if i >= to && i < to + count { last = i } }
     o.select(to, last)
@@ -603,7 +650,8 @@ fn Outline.set_fold(mut o: Outline, i: u64, folded: bool) {
     if !o.has_children(i) || o.rows[i].folded == folded { return }
     o.rows[i].folded = folded
     o.rev += 1
-    if !folded || (o.page() is .Some(p) && p == i) { return }
+    // The page shows what's inside it, whether it or a row it's in is folded or not.
+    if !folded || (o.page() is .Some(p) && p >= i) { return }
     // Whatever was inside is off screen now, so the caret and the selection move out.
     let end = o.end_of(i)
     if o.from is .Some(f) && f > i && f < end { o.from = .Some(i) }
@@ -626,7 +674,10 @@ fn Outline.shift(mut o: Outline, from: u64, to: u64, deeper: bool) {
 /// Opens every folded row that row `i` is inside.
 fn Outline.reveal(mut o: Outline, i: u64) {
     let up = o.parent_of(i)
-    while up is .Some(k) { o.rows[k].folded = false; up = o.parent_of(k) }
+    while up is .Some(k) {
+        if o.rows[k].folded { o.rows[k].folded = false; o.rev += 1 }
+        up = o.parent_of(k)
+    }
 }
 
 /// Swaps two neighbouring blocks, `[a, b)` and `[b, c)`: flipping each, then both together, puts

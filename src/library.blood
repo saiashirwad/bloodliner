@@ -70,7 +70,7 @@ pub fn clean_name(typed: str) -> Option<str> {
         if out.len() > 0 { out.push("/") }
         out.push(clean.trim())
     }
-    if out.ends_with(".md") { out = out[0..out.len() - 3].clone() }
+    if out.ends_with(".md") { out = out[0..out.len() - 3].trim_end() }
     if out.len() == 0 { .None } else { .Some(move out) }
 }
 
@@ -99,9 +99,26 @@ fn Library.lead(l: Library, link: str, from: str) -> Option<(u64, u64)> {
     .None
 }
 
+/// Links in brackets can have codes for some characters, as in "My%20plan.md". A name that really
+/// has a % in it comes first.
 fn Library.resolve_whole(l: Library, link: str, from: str) -> Option<u64> {
-    let want = std.text.lower(std.text.replace(link.trim(), "%20", " "))
+    if l.resolve_name(link, from) is .Some(i) { return .Some(i) }
+    if link.contains("%") { l.resolve_name(decoded(link), from) } else { .None }
+}
+
+/// Puts back the characters that codes such as %20 stand for.
+fn decoded(link: str) -> str {
+    let out: str = ""
+    std.enc.push_percent_decode_lossy(mut out, link)
+    out
+}
+
+fn Library.resolve_name(l: Library, link: str, from: str) -> Option<u64> {
+    let want = std.text.lower(link.trim())
     if want.ends_with(".md") { want = want[0..want.len() - 3].clone() }
+    // These lead to a folder.
+    let end = title_of(want)
+    if end == "" || end == "." || end == ".." { return .None }
     if want.starts_with("/") { return l.names.lookup_str(want[1..]) }
     if walk_from(std.text.lower(folder_of(from)), want) is .Some(near) {
         if l.names.lookup_str(near) is .Some(i) { return .Some(i) }
@@ -132,8 +149,18 @@ fn walk_from(folder: str, path: str) -> Option<str> {
     .Some(move at)
 }
 
-/// The shortest way to write a link to note `i` from note `from`.
+/// The shortest way to write a link to note `i` from note `from`, to go between [[ and ]]. Notes
+/// other apps made can have names with characters that would end the link early.
 pub fn Library.link_to(l: Library, i: u64, from: str) -> str {
+    l.shortest(i, from).replace("|", "%7C").replace("[", "%5B").replace("]", "%5D")
+}
+
+/// The same, to go between ( and ).
+fn Library.path_to(l: Library, i: u64, from: str) -> str {
+    "${l.shortest(i, from)}.md".replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+}
+
+fn Library.shortest(l: Library, i: u64, from: str) -> str {
     let name = l.notes[i].name
     let title = title_of(name)
     if l.resolve_whole(title, from) == .Some(i) { return title.to_owned() }
@@ -156,35 +183,45 @@ pub fn links_in(text: str) -> Vec<Pointer> {
     out
 }
 
+/// Whether a line starts or ends a block of code, on its own or after a bullet or number.
 pub fn is_fence(line: str) -> bool {
     let body = line.trim_start()
-    body.starts_with("```") || body.starts_with("~~~") || body.starts_with("- ```")
+    let (mark, size) = mark_of(body)
+    if !(mark is .Plain) && size < body.len() { body = body[size..].trim_start() }
+    if body.starts_with("~~~") { return true }
+    let ticks: u64 = 0
+    while ticks < body.len() && body.byte(ticks) == '`' { ticks += 1 }
+    // With more after the code, as in ```this```, it's only code inside a line.
+    ticks >= 3 && !body[ticks..].contains("`")
 }
 
 /// Lines in other notes that link to this one.
 pub fn Library.mentions(l: Library, name: str) -> Vec<Place> {
     let out: Vec<Place> = []
     let .Some(me) = l.find(name) else { return out }
+    let title = wanted(title_of(l.notes[me].name))
     for i in 0..l.notes.len() {
         if i == me { continue }
         let e = l.notes[i]
+        // Most notes don't have the title in them at all. Codes in a link can hide it.
+        if !title.is_in(e.text) && !e.text.contains("%") { continue }
         let last: Option<u64> = .None
+        // Links are in order, so each line is looked for from the one before it.
+        let at: u64 = 0
+        let n: u64 = 0
         for p in e.links {
-            if last == .Some(p.line) || l.resolve(p.to, e.name) != .Some(me) { continue }
+            if last == .Some(p.line) || !(title.is_in(p.to) || p.to.contains("%")) || l.resolve(p.to, e.name) != .Some(me) { continue }
             last = .Some(p.line)
-            out.push(Place { name: e.name.clone(), line: p.line, text: line_of(e.text, p.line) })
+            while n < p.line { at = line_end(e.text, at) + 1; n += 1 }
+            out.push(Place { name: e.name.clone(), line: p.line, text: bare(e.text[at..line_end(e.text, at)]) })
         }
     }
     out
 }
 
-/// A line without its bullet, checkbox or indent.
-fn line_of(text: str, line: u64) -> str {
-    let n: u64 = 0
-    for l in split_lines(text) { if n == line { return bare(l) }; n += 1 }
-    ""
-}
+fn line_end(text: str, from: u64) -> u64 { (try text.find_from("\n", from)).ok() ?? text.len() }
 
+/// A line without its bullet, checkbox or indent.
 fn bare(line: str) -> str {
     let out = line.trim()
     for mark in ["- ", "* ", "[ ] ", "[x] ", "[X] "] { if out.starts_with(mark) { out = out[mark.len()..].clone() } }
@@ -195,17 +232,37 @@ fn bare(line: str) -> str {
     out.trim()
 }
 
+/// Something to look for, capitals or not.
+struct Wanted { low: str = "", plain: str = "" }
+
+fn wanted(what: str) -> Wanted {
+    let w = Wanted {}
+    let run: str = ""
+    for i in 0..what.len() {
+        if what.byte(i) < 0x80 { run.push_byte(what.byte(i)) } else { w.low = std.text.lower(what); run = "" }
+        if run.len() > w.plain.len() { w.plain = run.clone() }
+    }
+    w
+}
+
+fn Wanted.is_in(w: Wanted, text: str) -> bool {
+    // Letters like É take longer to compare, so first see if the plainest part is there at all.
+    if (try std.text.find_fold_from(text, w.plain, 0)).ok() is .None { return false }
+    w.low.is_empty() || std.text.lower(text).contains(w.low)
+}
+
 /// Lines with `what` in them, capitals or not.
 pub fn Library.search(l: Library, what: str, limit: u64) -> Vec<Place> {
     let out: Vec<Place> = []
     if what.trim().len() == 0 { return out }
+    let w = wanted(what)
     for e in l.notes {
         // Most notes don't have it at all, so ask the whole text before going line by line.
-        if (try std.text.find_fold_from(e.text, what, 0)).ok() is .None { continue }
+        if !w.is_in(e.text) { continue }
         let n: u64 = 0
         for line in split_lines(e.text) {
-            if (try std.text.find_fold_from(line, what, 0)).ok() is .Some(_) { out.push(Place { name: e.name.clone(), line: n, text: bare(line) }) }
-            if out.len() == limit { return out }
+            if w.is_in(line) { out.push(Place { name: e.name.clone(), line: n, text: bare(line) }) }
+            if out.len() >= limit { return out }
             n += 1
         }
     }
@@ -273,9 +330,7 @@ fn new_link(was: Library, now: Library, i: u64, folder: Option<(str, str)>, to: 
     if kind is .Some(k) && !(k is .Dir) && !to.ends_with(".md") { return file }
     if was.lead(to, old) is .Some((goal, cut)) {
         if now.resolve(to, new) == .Some(goal) { return .None }
-        let link = now.link_to(goal, new)
-        if path { link = std.text.replace("$link.md", " ", "%20") }
-        return .Some("$link${to[cut..]}")
+        return .Some("${if path { now.path_to(goal, new) } else { now.link_to(goal, new) }}${to[cut..]}")
     }
     // And if there's no such note yet, it's still a note you mean to write.
     if kind is .None || (kind == .Some(.Dir) && !path && !to.ends_with("/")) { .None } else { file }
@@ -442,9 +497,15 @@ pub fn Library.add_folder(mut l: Library, folder: str) needs { std.sys.Fs } fail
     l.sort()
 }
 
-/// Gives a note, or a folder with everything in it, a new name or place. Links are fixed to match. If
-/// one of the notes to fix is locked, nothing happens at all.
+/// Gives a note, or a folder with everything in it, a new name or place. Links are fixed to match.
+/// Nothing happens at all if something is there already, or if one of the notes to fix is locked. It
+/// looks at the folder first, because another app may have changed the notes with links to fix.
 pub fn Library.rename(mut l: Library, from: str, to: str, folder: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = l.scan()?
+    let there = if folder { "${l.root}/$to" } else { l.file(to) }
+    // The same name with other capitals is the same file on most Macs.
+    let same = std.text.lower(from) == std.text.lower(to)
+    if !same && std.sys.Fs.exists(there)? { fail std.sys.io(std.sys.IoKind.Exists, there) }
     let moves: Vec<(u64, str)> = []
     for i in 0..l.notes.len() { if new_name(l.notes[i].name, from, to, folder) is .Some(name) { moves.push((i, name)) } }
     let next = l.moved(moves, if folder { .Some((from.clone(), to.clone())) } else { .None })

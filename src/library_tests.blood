@@ -1,16 +1,17 @@
 namespace bloodliner
 
 /// Few names and few folders, so that notes often share a title and links are easy to get wrong.
-const TITLES: [str; 5] = ["Plan", "Ideas", "plan b", "Café", "C# tips"]
+const TITLES: [str; 9] = ["Plan", "Ideas", "plan b", "Café", "C# tips", "a) (b", "50%20 off", "x|y", "[z] w"]
 const FOLDERS: [str; 5] = ["", "Work", "Work/Old", "Home", "Plan"]
 
-fn some_name(mut random: std.Tape) -> str { join_name(FOLDERS[random.pick(5)], TITLES[random.pick(5)]) }
+fn some_name(mut random: std.Tape) -> str { join_name(FOLDERS[random.pick(5)], TITLES[random.pick(9)]) }
 
 /// One of the many ways people write links.
 fn some_link(mut random: std.Tape) -> str {
     let name = some_name(mut random)
     let title = title_of(name).to_owned()
-    let path = std.text.replace(name, " ", "%20")
+    let path = name.replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+    if name.contains("|") || name.contains("[") { return "[there]($path.md)" }
     match random.pick(9) {
         0 => "[[$name]]"
         1 => "[[$name|this one]]"
@@ -111,26 +112,30 @@ test "moving notes never breaks a link or changes where it leads" (seed: u64) {
     provide { std.sys.MemFs } {
         let random = std.tape.fresh(seed)
         make_files(mut random)?
-        let before = some_library(mut random)
-        let moves: Vec<(u64, str)> = []
-        let taken: Vec<str> = [std.text.lower(e.name) for e in before.notes]
-        for _ in 0..1 + random.pick(3) {
-            let i = random.pick(before.notes.len())
-            let name = some_name(mut random)
-            let twice = false
-            for (k, _) in moves { if k == i { twice = true } }
-            if twice || taken.contains(std.text.lower(name)) { continue }
-            taken.push(std.text.lower(name))
-            moves.push((i, move name))
-        }
-        let after = before.moved(moves)
-        let names: Vec<str> = [e.name.clone() for e in before.notes]
-        // Nothing but links is touched, and notes that didn't have to change didn't.
-        for i in 0..before.notes.len() {
-            check_links(follow(before, i, names), follow(after, i, names))
-            assert without_links(before.notes[i].text) == without_links(after.notes[i].text)
-            if moves.len() == 0 { assert before.notes[i].text == after.notes[i].text }
-        }
+        for _ in 0..40u64 { move_some_notes(mut random) }
+    }
+}
+
+fn move_some_notes(mut random: std.Tape) needs { std.sys.Fs, std.test.Asserts } {
+    let before = some_library(mut random)
+    let moves: Vec<(u64, str)> = []
+    let taken: Vec<str> = [std.text.lower(e.name) for e in before.notes]
+    for _ in 0..1 + random.pick(3) {
+        let i = random.pick(before.notes.len())
+        let name = some_name(mut random)
+        let twice = false
+        for (k, _) in moves { if k == i { twice = true } }
+        if twice || taken.contains(std.text.lower(name)) { continue }
+        taken.push(std.text.lower(name))
+        moves.push((i, move name))
+    }
+    let after = before.moved(moves)
+    let names: Vec<str> = [e.name.clone() for e in before.notes]
+    // Nothing but links is touched, and notes that didn't have to change didn't.
+    for i in 0..before.notes.len() {
+        check_links(follow(before, i, names), follow(after, i, names))
+        assert without_links(before.notes[i].text) == without_links(after.notes[i].text)
+        if moves.len() == 0 { assert before.notes[i].text == after.notes[i].text }
     }
 }
 
@@ -196,6 +201,10 @@ test "nothing moves if a note with a link to fix is locked" {
 
 test "a link to any note leads to that note" (seed: u64) {
     let random = std.tape.fresh(seed)
+    for _ in 0..20u64 { link_some_notes(mut random) }
+}
+
+fn link_some_notes(mut random: std.Tape) needs { std.test.Asserts } {
     let l = some_library(mut random)
     for from in 0..l.notes.len() {
         for to in 0..l.notes.len() {
@@ -211,7 +220,7 @@ test "links find the nearest note, and paths mean what they say" {
     let cases = [
         ("Plan", "Work/Ideas", "Work/Plan"), ("/Plan", "Work/Ideas", "Plan"), ("../Plan.md", "Work/Ideas", "Plan"), ("roses", "Plan", "Home/Garden/Roses")
         ("Work/Ideas#Next", "Plan", "Work/Ideas"), ("Ideas.md", "Plan", "Work/Ideas"), ("C# tips", "Plan", "C# tips"), ("c#%20tips.md#Loops", "Plan", "C# tips")
-        ("Nowhere", "Plan", ""), ("../../../Plan", "Work/Ideas", "")
+        ("Nowhere", "Plan", ""), ("../../../Plan", "Work/Ideas", ""), ("./", "Plan/Ideas", ""), ("..", "Plan/Old/Ideas", ""), ("Plan/", "Work/Ideas", "")
     ]
     for (link, from, to) in cases {
         let found = if l.resolve(link, from) is .Some(i) { l.notes[i].name.clone() } else { "" }
@@ -224,6 +233,8 @@ test "typed names become names a file can have" {
     assert clean_name("/a//b.md") == .Some("a/b")
     assert clean_name("../..secret") == .Some("secret")
     assert clean_name(" / ") == .None
+    assert clean_name("a:b|c\\d\te[f]") == .Some("a-b-c-d-e-f-")
+    assert clean_name(".md") == .Some("md") && clean_name("a.md.md") == .Some("a.md") && clean_name("Café 日本") == .Some("Café 日本")
 }
 
 test "a folder of files becomes a library, and only changes are read again" {
@@ -303,5 +314,158 @@ test "a scan leaves the open note as we last saw it" {
         write_file("/n/Fresh.md", "- theirs\n")?
         let _ = l.scan("Fresh")?
         assert l.find("Fresh") is .None
+    }
+}
+
+test "a link with spaces inside its brackets is renamed whole" {
+    provide { std.sys.MemFs } {
+        let l = Library { root: "/n" }
+        l.put("Plan", "", Stamp {})
+        l.put("Home", "[[ Plan#Now ]] [[ Plan ]] [[ Plan | this ]]\n", Stamp {})
+        let i = l.find("Plan") ?? 9
+        let next = l.moved([(i, "Ideas")])
+        assert next.notes[next.find("Home") ?? 9].text == "[[Ideas#Now]] [[Ideas]] [[Ideas| this ]]\n"
+    }
+}
+
+test "links to names with brackets in them still lead there after a move" {
+    provide { std.sys.MemFs } {
+        let l = Library { root: "/n" }
+        l.put("Plan", "", Stamp {})
+        l.put("Home", "[a](Plan.md)\n", Stamp {})
+        for name in ["a) b", "(c", "50%20 off", "d (e)"] {
+            let next = l.moved([(l.find("Plan") ?? 9, name.clone())])
+            let home = next.find("Home") ?? 9
+            assert next.notes[home].links.len() == 1 && next.resolve(next.notes[home].links[0].to, "Home") == next.find(name)
+        }
+    }
+}
+
+test "links in code don't count, wherever the code is" {
+    let cases = [
+        ("```code```\n[[A]]\n", "A1"), ("* ```\n  [[A]]\n  ```\n[[B]]\n", "B3"), ("1. ```\n   [[A]]\n   ```\n[[B]]\n", "B3"), ("~~~\n[[A]]\n~~~\n[[B]]\n", "B3")
+        ("- ```sh\n  [[A]]\n  ```\n- [[B]] `[[C]]` [[D]]\n", "B3 D3"), ("````\n[[A]]\n````\n[[B]]\n", "B3"), ("``\n[[A]]\n", "A1"), ("-\n[[A]]\n", "A1")
+    ]
+    for (text, want) in cases { assert std.text.join(["${p.to}${p.line}" for p in links_in(text)], " ") == want }
+}
+
+test "names never end in a space" { assert clean_name("Plan .md") == .Some("Plan") && clean_name("a/ .md ") == .Some("a/md") }
+
+test "renaming never overwrites another note" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        std.sys.Fs.make_dir_all("/n")?
+        let l = Library { root: "/n" }
+        l.save("Plan", "- mine\n")?
+        l.save("Work/Plan", "- other\n")?
+        let failed = (try l.rename("Plan", "Work/Plan", false)) is .Err(_)
+        assert failed && std.sys.Fs.read_text("/n/Work/Plan.md")? == "- other\n" && l.read("Plan") == .Says { text: "- mine\n" }
+        // One it couldn't read isn't in the library, but it's still a file.
+        std.sys.Fs.write("/n/Odd.md", [255, 254])?
+        assert (try l.rename("Plan", "Odd", false)) is .Err(_)
+        assert std.sys.Fs.read("/n/Odd.md")? == [255, 254]
+        l.rename("Plan", "PLAN", false)?
+        assert l.find("plan") is .Some(_)
+    }
+}
+
+test "renaming keeps what another app has written since the last look" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        std.sys.Fs.make_dir_all("/n")?
+        let l = Library { root: "/n" }
+        l.save("Plan", "- a\n")?
+        l.save("Home", "- see [[Plan]]\n")?
+        write_file("/n/Home.md", "- see [[Plan]]\n- added elsewhere\n")?
+        l.rename("Plan", "Ideas", false)?
+        assert std.sys.Fs.read_text("/n/Home.md")? == "- see [[Ideas]]\n- added elsewhere\n"
+    }
+}
+
+test "search finds letters with accents, capitals or not" {
+    let l = Library { root: "/n" }
+    l.put("A", "- ÉCOLE\n- école\n- ecole\n", Stamp {})
+    assert l.search("école", 9).len() == 2 && l.search("ÉCOLE", 9).len() == 2 && l.search("É", 1).len() == 1
+}
+
+test "mentions are the lines whose links lead there" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    for _ in 0..20u64 { mention_some_notes(mut random) }
+}
+
+fn mention_some_notes(mut random: std.Tape) needs { std.test.Asserts } {
+    let l = some_library(mut random)
+    for me in 0..l.notes.len() {
+        let want: Vec<str> = []
+        for i in 0..l.notes.len() {
+            let e = l.notes[i]
+            let lines = split_lines(e.text)
+            for n in 0..lines.len() {
+                let here = e.links.any { p => p.line == n && l.resolve(p.to, e.name) == .Some(me) }
+                if i != me && here { want.push("${e.name} $n ${lines[n][2..]}") }
+            }
+        }
+        assert ["${p.name} ${p.line} ${p.text}" for p in l.mentions(l.notes[me].name)] == want
+    }
+}
+
+test "a note that's gone can't be found" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        std.sys.Fs.make_dir_all("/n")?
+        let l = Library { root: "/n" }
+        for name in ["A", "B", "Work/C", "Workshop"] { l.save(name, "[[C]] [[B]]\n")? }
+        l.delete("Work", true)?
+        assert l.find("Work/C") is .None && l.resolve("C", "A") is .None && l.find("Workshop") is .Some(_)
+        l.rename("B", "D", false)?
+        assert l.find("B") is .None && l.resolve("B", "A") is .None && l.folders == []
+        l.delete("D", false)?
+        assert l.find("d") is .None && [e.name.clone() for e in l.notes] == ["A", "Workshop"]
+        std.sys.Fs.remove("/n/A.md")?
+        assert l.scan()? && l.find("A") is .None && l.read("A") == .Gone
+    }
+}
+
+test "search gives the lines, bare, up to a limit" {
+    let l = Library { root: "/n" }
+    l.put("A", "# Plan\n- [ ] plan b\n\t* PLANNING\nno\n", Stamp {})
+    l.put("B", "- [x] the plan\n", Stamp {})
+    assert ["${p.name}${p.line} ${p.text}" for p in l.search("plan", 9)] == ["A0 Plan", "A1 plan b", "A2 PLANNING", "B0 the plan"]
+    assert l.search("plan", 2).len() == 2 && l.search("  ", 9).len() == 0 && l.search("plan c", 9).len() == 0
+}
+
+test "renaming a folder leaves the others alone" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        let l = Library { root: "/n" }
+        for name in ["Work/A", "Work/Old/B", "Workshop/C", "Home/D"] { l.save(name, "")? }
+        l.rename("Work", "Job", true)?
+        assert l.folders == ["Home", "Job", "Job/Old", "Workshop"]
+        assert [e.name.clone() for e in l.notes] == ["Home/D", "Job/A", "Job/Old/B", "Workshop/C"]
+        assert !l.scan()?
+        assert (try l.rename("Job", "Home", true)) is .Err(_)
+    }
+}
+
+test "only Markdown files are notes, and notes don't fold" {
+    provide { std.sys.MemFs } {
+        for f in ["/n/Folder.md/A.md", "/n/B.markdown", "/n/longer.txt", "/n/C.md", "/n/node_modules/D.md", "/n/.md"] {
+            std.sys.Fs.make_dir_all(folder_of(f).to_owned())?
+            write_file(f, "")?
+        }
+        let l = Library { root: "/n" }
+        let _ = l.scan()?
+        assert [e.name.clone() for e in l.notes] == ["C", "Folder.md/A"]
+        assert ["${i.name} ${i.depth} ${i.folder} ${i.folded}" for i in l.tree([], "")] == ["Folder.md 0 true false", "Folder.md/A 1 false false", "C 0 false false"]
+    }
+}
+
+test "a huge folder is only read up to the limit" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/n/F")?
+        for name in ["A", "B", "F/C", "F/D"] { write_file("/n/$name.md", "")? }
+        for most in 0..9u64 {
+            let names: Vec<str> = []
+            let folders: Vec<str> = []
+            let left = most
+            walk("/n", "", 0, mut names, mut folders, mut left)?
+            assert names.len() + folders.len() == std.num.min(most, 5)
+        }
     }
 }

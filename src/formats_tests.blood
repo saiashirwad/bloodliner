@@ -1,0 +1,69 @@
+/// Files as other apps write them. Opening one and saving it gives the same bytes, and changing one
+/// row changes one line.
+namespace bloodliner
+
+const DOCUMENTS: [str; 16] = [
+    // Numbers inside numbers, every one of them "1.", and lists that start over.
+    "1. a\n   1. b\n   2. c\n      1. d\n2. e\n   10. f\n   11. g\n\n1. h\n1. i\n1. j\n"
+    "1. a\n\n   more about a\n\n2. b\n\n```\ncode\n```\n\n3. c\n5. d\n"
+    // Tables and front matter.
+    "| a | b |\n|---|:-:|\n| 1 | - 2 |\n\n- in a list\n\n  | a |\n  |---|\n  | 1 |\n"
+    "---\ntitle: \"A: b\"\ntags:\n  - one\n  - two\naliases: []\n---\n\n# A\n"
+    // Code, with lines in it that look like rows.
+    "- a\n  ```yaml\n  list:\n    - x\n    - y\n\n  1. not a row\n  ```\n- b\n\n~~~\n\t- z\n~~~\n\n    1. indented\n    3. code\n"
+    "1. ```sh\n   # hi\n   a \\\n     b\n   ```\n2. c\n"
+    // Windows line endings, no last line break, and only half of one.
+    "# A\r\n\r\n- a\r\n  - b\r\n\r\n1. c\r\n2. d\r\n", "- a\r\n- b", "- a\r\n- b\r", "- a\n- b\r\n\r\nc\n", "a\r"
+    // Logseq.
+    "- a\n  collapsed:: true\n\t- b\n\t  id:: 64f1\n\t  collapsed:: true\n\t\t- c\n\t\t  more\n\t-\n- TODO d\n  SCHEDULED: <2026-01-01 Thu>\n"
+    "title:: A\ntags:: b, c\n\n- a\n  collapsed:: true\n- b\n\tcollapsed:: true\n\t\t- c"
+    // Obsidian.
+    "> [!note]- A title\n> - one\n>   - two\n> 1. three\n\n- [ ] a ^id\n- [/] b\n- [X] c\n\t- [-] d\n%%\n- hidden\n%%\n"
+    // Spacing people use for their own reasons.
+    "* a\n\n\n    * b\n  \n   + c\n-\td\n-   e\n -\n - f\n\\- g\n\\ h\n- \\[ ] i\n\u{a0}\n- j  \n", "\u{feff}# A\n- a\n\n\n"
+]
+
+/// What goes wrong when a file is opened, changed one row at a time, and saved.
+fn trouble_with(text: str) -> str {
+    let note = read_note(text)
+    if write_note(note.rows, note.format) != text { return "opening and saving it" }
+    let old = split_lines(text)
+    let lost = lost_by_saving(note.rows, note.format)
+    if lost != "" { return lost }
+    let o = Outline.from_rows(move note.rows)
+    // In a very long file, a few hundred rows are enough.
+    let i: u64 = 0
+    while i < o.rows.len() {
+        o.go(i, 0)
+        let new = "${o.rows[i].text}, changed"
+        o.type_text(move new, 0, true)
+        let lines = split_lines(write_note(o.rows, note.format))
+        if lines.len() != old.len() { return "changing row $i: ${old.len()} lines became ${lines.len()}" }
+        let changed: u64 = 0
+        for k in 0..old.len() { if old[k] != lines[k] { changed += 1; if !lines[k].contains(", changed") { return "changing row $i changed line $k" } } }
+        if changed != 1 { return "changing row $i changed $changed lines" }
+        o.undo()
+        i += 1 + o.rows.len() / 200
+    }
+    ""
+}
+
+test "files from other apps come back the same, and a change stays on its line" {
+    for i in 0..16u64 {
+        let trouble = trouble_with(DOCUMENTS[i])
+        if trouble != "" { let _ = dbg("file $i: $trouble") }
+        assert trouble == ""
+    }
+}
+
+test "any file comes back the same, and a change stays on its line" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    for _ in 0..20u64 { change_some_file(mut random) }
+}
+
+fn change_some_file(mut random: std.Tape) needs { std.test.Asserts } {
+    let text = some_file(mut random)
+    let trouble = trouble_with(text)
+    if trouble != "" { let _ = dbg("$trouble\n${std.json.encode(text)}") }
+    assert trouble == "" || text == ""
+}

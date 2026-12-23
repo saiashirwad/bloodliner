@@ -1,0 +1,190 @@
+namespace bloodliner
+
+test "only rows with a box can be checked" {
+    let o = Outline.from_markdown("words\n")
+    o.check(0)
+    assert o.markdown() == "words\n"
+}
+
+test "the caret never lands inside an emoji" {
+    let o = Outline.from_markdown("- abcdef\n- 👩🏽‍💻\n- e\u{301}\n")
+    for caret in 0..7u64 { o.go(0, caret); o.down(); assert o.caret == 0; o.go(2, caret); assert o.caret == 0 || o.caret == 3 }
+}
+
+test "a row is always one line" {
+    let o = Outline {}
+    o.type_text("one\ntwo\r\nthree\r", 3, true)
+    assert o.rows[0].text == "one two  three "
+    o.type_text("a\nb", 3, true)
+    assert o.rows[0].text == "a b"
+    o.type_text("a\rb", 3, true)
+    assert o.rows[0].text == "a b"
+    assert Outline.from_markdown(o.markdown()).rows.len() == 1
+}
+
+test "zooming to a row that's gone, or has no room inside, zooms all the way out" {
+    let o = Outline.from_markdown("- a\nwords\n")
+    o.zoom_to(.Some(99))
+    assert o.zoom is .None
+    o.zoom_to(.Some(1))
+    assert o.zoom is .None && o.at == 1
+}
+
+test "going to a row brings it on screen" {
+    let o = Outline.from_markdown("- a\n  - b\n- c\n  - d\n")
+    o.fold_all(true)
+    o.go(2, 0)
+    o.zoom_in()
+    o.pick(1)
+    assert o.zoom is .None && o.at == 1 && o.visible() == [0, 1, 2]
+}
+
+test "folding a row the page is inside leaves the page alone" {
+    let o = Outline.from_markdown("- a\n  - b\n    - c\n")
+    o.go(1, 0)
+    o.zoom_in()
+    o.toggle_fold(0)
+    assert o.at == 1 && o.visible() == [1, 2]
+}
+
+test "writing between the rows of a list doesn't change their numbers" {
+    let o = Outline.from_markdown("1. a\n\n2. b\n3. c\n")
+    o.go(1, 0)
+    o.type_text("words", 5, true)
+    assert o.markdown() == "1. a\nwords\n2. b\n3. c\n"
+    let p = Outline.from_markdown("1. a\nwords\n1. b\n2. c\n")
+    p.go(1, 0)
+    p.type_text("", 0, true)
+    assert p.markdown() == "1. a\n\n1. b\n2. c\n"
+}
+
+test "rows that zooming out unfolds are saved unfolded" {
+    let o = Outline.from_markdown("- a\n  collapsed:: true\n  - b\n")
+    o.zoom_to(.Some(1))
+    let rev = o.rev
+    o.zoom_out()
+    assert !o.rows[0].folded && o.rev > rev
+}
+
+/// What a note looks like after doing something to it.
+fn result(text: str, row: u64, caret: u64, act: (mut Outline) -> ()) -> str {
+    let o = Outline.from_markdown(text)
+    o.go(row, caret)
+    act(mut o)
+    o.markdown()
+}
+
+test "Enter on an empty row steps out, one thing at a time" {
+    let o = Outline.from_markdown("1. a\n   - b\n     - [ ] \n")
+    o.go(2, 0)
+    let seen: Vec<str> = []
+    for _ in 0..4u64 { o.split(); seen.push(o.markdown()) }
+    assert seen == [
+        "1. a\n   - b\n     - \n", "1. a\n   - b\n   - \n", "1. a\n   - b\n2. \n", "1. a\n   - b\n- \n"
+    ]
+    // With more below it at its level, it's only another empty row.
+    assert result("- a\n  - \n  - b\n", 1, 0) { mut o => o.split() } == "- a\n  - \n  - \n  - b\n"
+}
+
+test "Enter gives the new row the mark of the rows around it" {
+    assert result("1. ab\n2. c\n", 0, 1) { mut o => o.split() } == "1. a\n2. b\n3. c\n"
+    assert result("- [x] ab\n", 0, 1) { mut o => o.split() } == "- [x] a\n- [ ] b\n"
+    assert result("- ab\n  1. c\n", 0, 1) { mut o => o.split() } == "- a\n  1. b\n  2. c\n"
+    assert result("ab\n", 0, 1) { mut o => o.split() } == "a\nb\n"
+    assert result("- ab\n  words\n", 0, 1) { mut o => o.split() } == "- a\n  - b\n  words\n"
+}
+
+test "marks typed at the start of a row turn into what they stand for" {
+    let cases = [
+        ("a\n", "- ", 2u64, "- a\n"), ("a\n", "* ", 2, "- a\n"), ("1. a\n", "- ", 2, "- a\n"), ("- a\n", "1. ", 3, "1. a\n"), ("a\n", "1. ", 3, "1. a\n")
+        ("- a\n", "[] ", 3, "- [ ] a\n"), ("- a\n", "[ ] ", 4, "- [ ] a\n"), ("- a\n", "[x] ", 4, "- [x] a\n"), ("1. a\n", "[] ", 3, "1. [ ] a\n")
+        // Not in the middle of typing something else, and not twice.
+        ("- a\n", "[] ", 4, "- [] a\n"), ("- a\n", "- ", 2, "- - a\n"), ("1. a\n", "1. ", 3, "1. 1. a\n"), ("a\n", "[] ", 3, "[] a\n")
+    ]
+    for (text, start, caret, want) in cases {
+        let o = Outline.from_markdown(text)
+        o.type_text("${start}a", caret, true)
+        let typed = o.rows.clone()
+        o.autoformat()
+        assert o.markdown() == want
+        if o.rows != typed { assert o.caret == 0; o.undo(); assert o.rows == typed }
+    }
+}
+
+test "rows can be dropped everywhere there's room, and nowhere else" {
+    let text = "- a\n  - b\nwords\n- c\n  - d\n"
+    for row in 0..5u64 {
+        for to in 0..6u64 {
+            let o = Outline.from_markdown(text)
+            o.go(row, 0)
+            let (first, end) = o.chosen()
+            if to > first && to < end { continue }
+            let (low, high) = o.room(to)
+            for depth in low..=high {
+                let p = o.clone()
+                p.drop(to, depth)
+                let at = if to > first { to - (end - first) } else { to }
+                assert p.at == (if to == end { first } else { at }) && p.rows[p.at].id == row && p.rows[p.at].depth == depth
+            }
+            let p = o.clone()
+            p.drop(to, high + 3)
+            assert p.rows[p.at].depth == high
+        }
+    }
+}
+
+test "a newer version of the file takes the place of the rows, and undo brings them back" {
+    let o = Outline.from_markdown("- a\n  - b\n- c\n")
+    o.go(2, 0)
+    let was = o.rows.clone()
+    let new = read_note("- x\n  collapsed:: true\n  - y\n")
+    o.replace(move new.rows)
+    assert o.markdown() == "- x\n  - y\n" && o.at == 1 && !o.rows[0].folded
+    for r in was { assert o.find(r.id) is .None }
+    o.undo()
+    assert o.rows == was
+}
+
+test "undo goes back 200 steps" {
+    let o = Outline {}
+    for i in 0..250u64 { o.type_text("$i", 0, true) }
+    for _ in 0..300u64 { o.undo() }
+    assert o.rows[0].text == "49"
+}
+
+test "Enter leaves the caret at the start of the text it moved" {
+    let o = Outline.from_markdown("- abcd\n  - e\n- f\n")
+    o.go(0, 2)
+    o.split()
+    assert o.at == 1 && o.caret == 0
+    o.go(2, 1)
+    o.split()
+    assert o.at == 3 && o.caret == 0
+}
+
+test "select all takes the whole page, but not its heading" {
+    let o = Outline.from_markdown("- a\n  - b\n  - c\n    - d\n- e\n")
+    o.select_all()
+    assert o.chosen() == (0, 5) && o.at == 4
+    o.go(0, 0)
+    o.zoom_in()
+    o.select_all()
+    assert o.chosen() == (1, 4) && o.at == 3
+}
+
+test "only rows with something inside them fold" {
+    let o = Outline.from_markdown("- a\n  - b\n")
+    o.toggle_fold(1)
+    assert !o.rows[1].folded && o.rev == 0
+    o.toggle_fold(0)
+    assert o.rows[0].folded && o.rev == 1
+}
+
+test "typing after selecting rows is a new undo step" {
+    let o = Outline.from_markdown("- a\n")
+    o.type_text("ab", 2, false)
+    o.select(0, 0)
+    o.type_text("abc", 3, false)
+    o.undo()
+    assert o.rows[0].text == "ab"
+}
