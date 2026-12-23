@@ -162,3 +162,26 @@ test "a page kept through any run of changes is the same as one made from scratc
         kept = move next
     }
 }
+
+test "notes you left keep what they say and their latest steps, within the limit" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let shelf: Vec<Shelved> = []
+    for n in 0..1 + random.pick(4) {
+        let (o, _) = some_page(mut random)
+        for _ in 0..random.pick(20) { change(mut o, mut random) }
+        shelf.push(Shelved { name: "$n", text: "", outline: move o, format: Format {}, scroll: 0.0 })
+    }
+    let before = shelf.clone()
+    let most = random.pick(400)
+    trim_shelf(mut shelf, most)
+    let held: u64 = 0
+    for i in 0..shelf.len() {
+        let o = shelf[i].outline
+        let was = before[i].outline
+        assert o.rows == was.rows
+        let gone = was.past.len() - o.past.len()
+        for k in 0..o.past.len() { assert o.past[k].rows == was.past[gone + k].rows; held += o.past[k].rows.len() }
+        for s in o.future { held += s.rows.len() }
+    }
+    assert held <= most
+}

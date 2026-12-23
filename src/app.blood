@@ -54,6 +54,25 @@ pub enum Errand { Copy { text: str }, Paste, PickFolder, PickPicture }
 /// A note you've had open. It keeps its undo history and its place.
 struct Shelved { name: str, text: str, outline: Outline, format: Format, scroll: f32 }
 
+/// How many rows the undo histories on the shelf may hold together. Every step back is a copy of the
+/// whole note, so without a limit fifty big notes would fill the Mac's memory. This is around 100 MB.
+const MOST_SHELVED: u64 = 200_000
+
+/// Forgets undo steps, from the notes you left longest ago first, until the rest is within `most`
+/// rows. What the notes say now is never touched, because the last save may have failed.
+fn trim_shelf(mut shelf: Vec<Shelved>, most: u64) {
+    let left = most
+    let i = shelf.len()
+    while i > 0 { i -= 1; trim_steps(mut shelf[i].outline.past, mut left); trim_steps(mut shelf[i].outline.future, mut left) }
+}
+
+/// Keeps the newest steps, as many as fit in `left` rows, and takes those off it.
+fn trim_steps(mut steps: Vec<Snapshot>, mut left: u64) {
+    let k = steps.len()
+    while k > 0 && steps[k - 1].rows.len() <= left { k -= 1; left -= steps[k].rows.len() }
+    steps.drop_front(k)
+}
+
 pub struct App {
     library: Library = Library {}
     /// The open note: its name, its rows, and how its file is written.
@@ -148,6 +167,7 @@ fn App.show(mut a: App, name: str) needs { World } {
         let outline = std.mem.replace(mut a.outline, Outline {})
         let format = std.mem.replace(mut a.format, Format {})
         a.shelf.push(Shelved { name: move me, text: move text, outline: move outline, format: move format, scroll: a.scroll })
+        trim_shelf(mut a.shelf, MOST_SHELVED)
     }
     a.name = name.clone()
     a.scroll = 0.0
