@@ -243,13 +243,12 @@ fn relink(was: Library, now: Library, i: u64) -> str {
                 let .Note(to) = l.target else { continue }
                 let .Some((goal, cut)) = was.lead(to, old) else { continue }
                 if now.resolve(to, new) == .Some(goal) { continue }
-                let place = line[l.place.from..l.place.to]
                 let path = line.byte(l.place.from - 1) == '('
                 let link = now.link_to(goal, new)
                 if path { link = std.text.replace("$link.md", " ", "%20") }
                 out.push(line[from..l.place.from])
                 out.push(link)
-                if cut < to.len() { out.push(place[cut..]) }
+                if cut < to.len() { out.push(to[cut..]) }
                 from = l.place.to
             }
         }

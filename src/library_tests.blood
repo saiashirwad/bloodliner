@@ -159,3 +159,12 @@ test "renaming and deleting work on disk, folders and all" {
         assert !std.sys.Fs.exists("/n/Home.md")? && l.read("Road map") == .Some("- a\n")
     }
 }
+
+test "a link with spaces inside its brackets is renamed whole" {
+    let l = Library { root: "/n" }
+    l.put("Plan", "", Stamp {})
+    l.put("Home", "[[ Plan#Now ]] [[ Plan ]] [[ Plan | this ]]\n", Stamp {})
+    let i = l.find("Plan") ?? 9
+    let next = l.moved([(i, "Ideas")])
+    assert next.notes[next.find("Home") ?? 9].text == "[[Ideas#Now]] [[Ideas]] [[Ideas| this ]]\n"
+}
