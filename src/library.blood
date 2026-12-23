@@ -434,11 +434,12 @@ fn walk(root: str, folder: str, depth: u64, mut names: Vec<str>, mut folders: Ve
         left -= 1
         if e.name.starts_with(".") || e.name == "node_modules" { continue }
         let name = join_name(folder, e.name)
-        if e.kind is .Dir && depth < DEEPEST {
+        let kind = if e.kind is .Symlink { behind_link("$here/${e.name}") } else { e.kind }
+        if kind is .Dir && depth < DEEPEST {
             // A folder we aren't allowed into is only a folder with nothing to show.
             let shows = try { walk(root, name, depth + 1, mut names, mut folders, mut left)? } catch { std.sys.IoError { .. } => true }
             if shows { folders.push(name.clone()); notes = true }
-        } else if e.kind is .File && name.ends_with(".md") && e.name.len() > 3 {
+        } else if kind is .File && name.ends_with(".md") && e.name.len() > 3 {
             names.push(name[0..name.len() - 3].clone())
             notes = true
         } else { others = true }
@@ -446,8 +447,18 @@ fn walk(root: str, folder: str, depth: u64, mut names: Vec<str>, mut folders: Ve
     notes || !others
 }
 
+/// What a link leads to. A folder that the link itself is in would go on forever, so that's `.Other`.
+fn behind_link(path: str) -> std.sys.FileKind needs { std.sys.Fs } {
+    try {
+        let real = std.sys.Fs.resolve(path)?
+        let about = std.sys.Fs.stat(real)?
+        let loops = about.kind is .Dir && "${std.sys.Fs.resolve(folder_of(path).to_owned())?}/".starts_with("$real/")
+        if loops { .Other } else { about.kind }
+    } catch { std.sys.IoError { .. } => .Other }
+}
+
 fn stamp_of(file: str) -> Stamp needs { std.sys.Fs } fails { std.sys.IoError } {
-    let about = std.sys.Fs.stat(file)?
+    let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))?
     Stamp { changed: about.modified.ns, size: about.len }
 }
 

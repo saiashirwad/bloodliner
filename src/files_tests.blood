@@ -134,3 +134,20 @@ test "links find notes whose names another Mac app spelled its own way" {
         assert !l.scan()? && sh(dir.path(), "ls | wc -l; cat *t*/Th*.md")?.trim() == "2\n- mine"
     }
 }
+
+test "links to notes and folders elsewhere work, and one that goes in circles is left out" {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let here = dir.path()
+        let _ = sh(here, "mkdir -p notes/Work out/Shared; echo '- far' > out/far.md; echo '- shared' > out/Shared/Team.md; cd notes; echo '- a' > Work/A.md; ln -s ../out/far.md Far.md; ln -s ../out/Shared Shared; ln -s .. Work/Up; ln -s nowhere.md Gone.md")?
+        let l = Library { root: "$here/notes" }
+        let _ = l.scan()?
+        assert [e.name.clone() for e in l.notes] == ["Far", "Shared/Team", "Work/A"] && l.folders == ["Shared", "Work"]
+        // Saving goes to the real file, and a change to that is noticed.
+        l.save("Far", "- near\n")?
+        assert sh(here, "cat out/far.md; readlink notes/Far.md")? == "- near\n../out/far.md\n" && !l.scan()?
+        let _ = sh(here, "echo '- changed out there' > out/far.md")?
+        assert l.scan()? && l.notes[0].text == "- changed out there\n"
+    }
+}
