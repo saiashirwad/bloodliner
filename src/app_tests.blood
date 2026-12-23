@@ -403,6 +403,26 @@ test "whatever anyone does, everything stays in step and nothing they wrote is l
 
 // What people do
 
+test "a link to a new note makes one, and both know about each other" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work/Plan", "")?
+        let b = Bench.open("Work/Plan")?
+        b.say("See [[Ada]]")
+        b.key(.Char { ch: 'o' }, ui.Mods { cmd: true })
+        assert b.stage.app.name == "Work/Ada" && says("Work/Plan") == "- See [[Ada]]\n" && says("Work/Ada") == "(nothing)"
+        b.say("Hi")
+        b.wait(400)
+        assert says("Work/Ada") == "- Hi\n" && b.stage.app.mentions.len() == 1 && b.stage.app.page.count == 1
+        b.cmd('[')
+        assert b.stage.app.name == "Work/Plan"
+        // And with the mouse.
+        b.key(.Enter)
+        let (x, y) = b.at_text(0, 8)
+        b.click(x, y)
+        assert b.stage.app.name == "Work/Ada" && b.here() == "Hi"
+    }
+}
+
 test "going back and forward keeps your place, and skips notes that are gone" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         for n in ["A", "B", "C"] { put(n, "- one $n\n- two\n")? }

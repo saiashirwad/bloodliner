@@ -265,8 +265,13 @@ fn App.free_name(a: App, name: str) -> str needs { World } {
 }
 
 fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
-    try { a.library.save(name, text)?; a.problem = ""; true }
-    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; false } }
+    let new = a.library.find(name) is .None
+    try { a.library.save(name, text)? }
+    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; return false } }
+    a.problem = ""
+    // Links that led nowhere may lead here now.
+    if new { a.find_mentions() }
+    true
 }
 
 /// Shows a newer version of the open note. Undo brings the old one back.
