@@ -36,5 +36,6 @@ Your notes are ordinary Markdown files in a folder. Everything is a row, and row
 /// Writes the one starter note when this folder is empty.
 pub fn write_welcome(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(root)?
-    Library { root: root.clone() }.save("Welcome", WELCOME)?
+    let library = Library { root: root.clone() }
+    library.save("Welcome", WELCOME)?
 }
