@@ -45,7 +45,7 @@ fn run() -> u8 needs { ui.WindowHost, World, FileDrops, std.sys.Env, std.sys.Std
     ) {
         if !started { started = true; let _ = r.send(mut app, ui.app.MAIN, .Look) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) } }
         if app.outline.rev != measured || app.name != shown { measured = app.outline.rev; measure(mut r, mut app) }
-        if app.name != shown { shown = app.name.clone(); remember(memory, app) }
+        if app.name != shown { shown = app.name.clone(); if !once(args, app, root) { remember(memory, app) } }
         do_errand(mut r, mut app)
         take_drops(mut r, mut app)
         load_pictures(mut r, mut app)
@@ -53,9 +53,12 @@ fn run() -> u8 needs { ui.WindowHost, World, FileDrops, std.sys.Env, std.sys.Std
         let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_cursor(cursor) }
     }
     app.save()
-    remember(memory, app)
+    if !once(args, app, root) { remember(memory, app) }
     if r.has_open_error(ui.app.MAIN) { 2 } else { 0 }
 }
+
+/// A folder given on the command line is only for this once. Next time the app opens the usual one.
+fn once(args: Vec<str>, a: App, root: str) -> bool { args.len() > 0 && a.library.root == root }
 
 fn absolute(path: str) -> str needs { std.sys.Fs } { (try std.sys.Fs.resolve(path)).ok() ?? path.clone() }
 
