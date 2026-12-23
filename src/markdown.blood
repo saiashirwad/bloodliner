@@ -202,7 +202,8 @@ fn looks_special(text: str) -> bool {
 
 /// Plain text that only starts with a backslash to keep the rest from meaning something else.
 fn escaped(text: str) -> bool {
-    text.starts_with("\\") && (text[1..].starts_with(" ") || text[1..].starts_with("\t") || looks_special(text[1..]))
+    if !text.starts_with("\\") || text[1..].trim().is_empty() { return false }
+    text[1..].starts_with(" ") || text[1..].starts_with("\t") || looks_special(text[1..])
 }
 
 /// The same, for text after a bullet.
