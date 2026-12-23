@@ -139,3 +139,8 @@ test "a blank row at the end of a file without a last line break is kept" {
         assert read_note(write_note(note.rows, note.format)).rows.len() == count + 1
     }
 }
+
+test "text pasted from elsewhere keeps the dots in its sentences" {
+    let rows = rows_from_text("• one\n  • two • three\nfour • five\n")
+    assert [r.text.clone() for r in rows] == ["one", "two • three", "four • five"] && rows[1].depth == 1
+}

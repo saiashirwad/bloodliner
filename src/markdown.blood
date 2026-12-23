@@ -289,7 +289,9 @@ pub fn rows_from_text(text: str) -> Vec<Row> {
     let rows: Vec<Row> = []
     let open: Vec<Open> = []
     for raw in split_lines(text) {
-        let line = std.text.replace(without_return(raw), "• ", "- ")
+        let line = without_return(raw)
+        let body = line.trim_start()
+        if body.starts_with("• ") { line = "${line[0..line.len() - body.len()]}- ${body["• ".len()..]}" }
         if line.trim().len() == 0 { continue }
         if line.trim() == FOLDED { let n = rows.len(); if n > 0 { rows[n - 1].folded = true }; continue }
         let l = read_line(line, open)
