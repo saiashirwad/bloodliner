@@ -423,6 +423,31 @@ test "a link to a new note makes one, and both know about each other" {
     }
 }
 
+test "completing a link" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "")?
+        put("Priya", "- a\n")?
+        put("Pram", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.say("Ask [[prx")
+        assert b.stage.app.suggest is .None
+        // A slip of the finger doesn't end it.
+        b.key(.Backspace)
+        assert b.stage.app.suggest is .Some(_)
+        b.say("iy")
+        b.key(.Enter)
+        b.say(" now")
+        assert b.rows() == "- Ask [[Priya]] now\n"
+        b.key(.Enter)
+        b.say("[[")
+        b.key(.Down)
+        b.key(.Escape)
+        assert b.stage.app.suggest is .None && !b.stage.app.outline.selecting()
+        b.say("x")
+        assert b.rows() == "- Ask [[Priya]] now\n- [[x\n"
+    }
+}
+
 test "going back and forward keeps your place, and skips notes that are gone" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         for n in ["A", "B", "C"] { put(n, "- one $n\n- two\n")? }

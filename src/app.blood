@@ -665,6 +665,8 @@ fn App.press_row(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
                 _ => {}
             }
             a.take_text(was, false)
+            // Taking back a letter of a [[link can make more notes fit.
+            if key is .Backspace && a.field.value != was { a.suggest = suggest(a.library, a.name, a.field.value, a.outline.caret) }
             a.follow()
             return
         }
