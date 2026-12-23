@@ -1,0 +1,453 @@
+/// The folder of notes down the left side. It only draws and remembers: whatever should happen to
+/// the notes themselves is answered as a `SidebarAct`. It has to sit in the window's top left
+/// corner, because that's where it measures the pointer and its menu from.
+/// `sidebar_tests.blood` checks where dragged things land and that the open note stays in view.
+namespace bloodliner
+
+pub const NARROWEST: f32 = 180.0
+pub const WIDEST: f32 = 380.0
+
+/// The traffic lights sit here, and macOS drags the window by it.
+const LIGHTS: f32 = 40.0
+const SEARCH: f32 = 32.0
+const ROW: f32 = 28.0
+/// Above the first row: the lights, the search button, a gap and the heading.
+const ABOVE: f32 = 116.0
+/// Empty room after the last row.
+const BELOW: f32 = 12.0
+const MARGIN: f32 = 8.0
+const STEP: f32 = 14.0
+const BUTTON: f32 = 22.0
+const SIDE_TEXT: f32 = 12.0
+
+/// A press that moves less than this is still a click.
+const SHAKY: f32 = 5.0
+/// How long to hold something over a folded folder before it opens, in milliseconds.
+const HOLD: i64 = 600
+
+const MENU: f32 = 164.0
+const MENU_PAD: f32 = 4.0
+
+/// What the app should do. Folders are paths from the top, and "" is the top itself.
+@derive(Eq, Show)
+pub enum SidebarAct {
+    Search
+    Open { name: str }
+    NewNote { folder: str }
+    NewFolder { folder: str }
+    Rename { name: str, folder: bool }
+    Move { name: str, folder: bool }
+    MoveTo { name: str, folder: bool, into: str }
+    Reveal { name: str, folder: bool }
+    Delete { name: str, folder: bool }
+}
+
+pub struct Sidebar {
+    width: f32 = 240.0
+    /// The folders that are folded, by name.
+    folded: Vec<str> = []
+    /// How far the tree is scrolled.
+    top: f32 = 0.0
+    /// Keep the open note in view until someone scrolls. Only drawing knows how tall the window is,
+    /// so `show` can't work out where to scroll to.
+    follow: bool = false
+    drag: Option<Drag> = .None
+    menu: Option<Menu> = .None
+    /// Goes up whenever a drag reaches another folder, so an older wait for one can be ignored.
+    turn: u64 = 0
+}
+
+/// Something on its way to another folder.
+pub struct Drag {
+    name: str
+    folder: bool
+    x: f32
+    y: f32
+    /// The folder it would land in, if it may land there.
+    into: Option<str> = .None
+    /// Escape was pressed, so letting go does nothing.
+    off: bool = false
+}
+
+/// The open menu, for a note, a folder, or with no name, the top.
+pub struct Menu {
+    name: str
+    folder: bool
+    /// The top of the row it belongs to.
+    y: f32
+    lit: Option<u64> = .None
+}
+
+/// The messages that carry `top` say where the tree was when it was drawn. From then on it stays put.
+pub enum SidebarMsg {
+    Search
+    Press { name: str, folder: bool, top: f32 }
+    New { folder: str, top: f32 }
+    Scroll { top: f32, into: Option<str> }
+    Grab { top: f32 }
+    Pull { name: str, folder: bool, x: f32, y: f32, into: Option<str> }
+    Drop { name: str, folder: bool, into: Option<str> }
+    LetGo
+    GiveUp
+    Held { turn: u64 }
+    Menu { name: str, folder: bool, y: f32, top: f32 }
+    Light { i: u64 }
+    Choose { i: u64 }
+    Close
+    Resize { width: f32 }
+}
+
+/// Brings a note into view, and unfolds the folders it's in. Call it whenever another note opens.
+pub fn Sidebar.show(mut s: Sidebar, name: str) {
+    s.folded.retain { f => !is_in(name, f) }
+    s.follow = true
+}
+
+/// Keeps folders folded when they, or the ones they're in, get a new name.
+pub fn Sidebar.renamed(mut s: Sidebar, from: str, to: str) {
+    let folded: Vec<str> = [if f == from { to.clone() } else { new_name(f, from, to, true) ?? f.clone() } for f in s.folded]
+    s.folded = move folded
+}
+
+pub fn Sidebar.on(mut s: Sidebar, move msg: SidebarMsg, mut cmds: ui.Cmds<SidebarMsg>) -> Option<SidebarAct> {
+    match move msg {
+        .Search => return .Some(.Search)
+        .Press { name, folder, top } => {
+            s.stay(top)
+            if !folder { return .Some(.Open { name }) }
+            s.fold(name)
+        }
+        .New { folder, top } => { s.stay(top); return .Some(.NewNote { folder }) }
+        .Scroll { top, into } => { s.stay(top); s.aim(move into, mut cmds) }
+        .Grab { top } => { s.stay(top); s.drag = .None }
+        .Pull { name, folder, x, y, into } => {
+            let d = std.mem.replace(mut s.drag, .None) ?? Drag { name, folder, x, y }
+            s.drag = .Some(Drag { x, y, ..d })
+            s.aim(move into, mut cmds)
+        }
+        .Drop { name, folder, into } => {
+            let off = s.drag is .Some(d) && d.off
+            s.drag = .None
+            if !off && into is .Some(to) { return .Some(.MoveTo { name, folder, into: to.clone() }) }
+        }
+        .LetGo => s.drag = .None
+        .GiveUp => if std.mem.replace(mut s.drag, .None) is .Some(d) { s.drag = .Some(Drag { off: true, into: .None, ..d }) }
+        .Held { turn } => {
+            if turn == s.turn && s.drag is .Some(d) && d.into is .Some(f) { s.folded.retain { g => g != f } }
+        }
+        .Menu { name, folder, y, top } => { s.stay(top); s.menu = .Some(Menu { name, folder, y }) }
+        .Light { i } => if std.mem.replace(mut s.menu, .None) is .Some(m) { s.menu = .Some(Menu { lit: .Some(i), ..m }) }
+        .Choose { i } => {
+            let act: Option<SidebarAct> = if s.menu is .Some(m) { m.choice(i) } else { .None }
+            s.menu = .None
+            return act
+        }
+        .Close => s.menu = .None
+        .Resize { width } => s.width = fit_width(width)
+    }
+    .None
+}
+
+fn Sidebar.stay(mut s: Sidebar, top: f32) { s.top = top; s.follow = false }
+
+fn Sidebar.fold(mut s: Sidebar, name: str) {
+    if s.folded.contains(name) { s.folded.retain { f => f != name } } else { s.folded.push(name.clone()) }
+}
+
+/// Points the drag at a folder, and starts waiting if that folder is folded.
+fn Sidebar.aim(mut s: Sidebar, move into: Option<str>, mut cmds: ui.Cmds<SidebarMsg>) {
+    if s.drag is .None || s.drag is .Some(d) && (d.off || d.into == into) { return }
+    s.turn += 1
+    if into is .Some(f) && s.folded.contains(f) { cmds.after(std.time.millis(HOLD), .Held { turn: s.turn }) }
+    if std.mem.replace(mut s.drag, .None) is .Some(d) { s.drag = .Some(Drag { into, ..d }) }
+}
+
+fn fit_width(width: f32) -> f32 { std.num.clamp(width, NARROWEST, WIDEST) }
+
+/// Whether moving something into a folder would change anything, and can be done at all.
+fn may_land(name: str, folder: bool, into: str) -> bool {
+    folder_of(name) != into && !(folder && (name == into || is_in(into, name)))
+}
+
+// Where things are
+
+/// The tree as it's scrolled right now.
+struct Tree {
+    rows: Vec<Item>
+    top: f32
+    /// How much of it shows.
+    tall: f32
+}
+
+fn Sidebar.tree(s: Sidebar, l: Library, current: str, window: f32) -> Tree {
+    let rows = l.tree(s.folded, current)
+    let tall = std.num.max(window - ABOVE, 0.0)
+    let at: Option<u64> = if s.follow { rows.find_index { r => !r.folder && r.name == current } } else { .None }
+    Tree { top: scrolled(s.top, rows.len(), at, tall), rows: move rows, tall }
+}
+
+/// Where the tree is scrolled to: `top`, or as near to it as there are rows for and as it takes to
+/// see row `at` with a bit of room around it.
+fn scrolled(top: f32, rows: u64, at: Option<u64>, tall: f32) -> f32 {
+    let to = top
+    if at is .Some(i) {
+        let y = i.to_f32() * ROW
+        to = std.num.max(std.num.min(to, y - ROW), y + ROW + ROW - tall)
+        // In a very low window there's no room for the room, and the note itself matters more.
+        to = std.num.min(to, y)
+    }
+    std.num.clamp(to, 0.0, std.num.max(rows.to_f32() * ROW + BELOW - tall, 0.0))
+}
+
+/// The folder a point is over once the tree is scrolled to `top`. The heading is the top, and a note isn't anywhere to put things.
+fn Tree.folder_at(t: Tree, top: f32, x: f32, y: f32, width: f32) -> Option<str> {
+    if x < 0.0 || x >= width || y < ABOVE - ROW || y >= ABOVE + t.tall { return .None }
+    if y < ABOVE { return .Some("") }
+    let i = std.f32.floor((y - ABOVE + top) / ROW).to_u64()
+    if i < t.rows.len() && t.rows[i].folder { .Some(t.rows[i].name.clone()) } else { .None }
+}
+
+fn Tree.landing(t: Tree, top: f32, name: str, folder: bool, x: f32, y: f32, width: f32) -> Option<str> {
+    let into = t.folder_at(top, x, y, width)?
+    if may_land(name, folder, into) { .Some(move into) } else { .None }
+}
+
+fn Tree.y_of(t: Tree, i: u64) -> f32 { ABOVE + i.to_f32() * ROW - t.top }
+
+// Drawing
+
+pub fn draw_sidebar(s: Sidebar, l: Library, current: str, mut v: ui.View<SidebarMsg>) {
+    let width = fit_width(s.width)
+    let t = s.tree(l, current, v.height())
+    let panel = v.style(ui.Style { bg: .Some(ink(PANEL)) })
+    v.stack("sidebar", ui.Box { w: .Fixed(width), h: .Fill, style: panel }) { mut v =>
+        v.col("parts", ui.Box { h: .Fill }) { mut v =>
+            v.spacer("lights", .Fill, .Fixed(LIGHTS))
+            draw_search(mut v)
+            v.spacer("gap", .Fill, .Fixed(ABOVE - LIGHTS - SEARCH - ROW))
+            draw_heading(s, l, t.top, mut v)
+            draw_tree(s, t, current, width, mut v)
+        }
+        draw_edge(mut v)
+        if s.menu is .Some(m) { m.draw(width, mut v) }
+        if s.drag is .Some(d) && !d.off { d.draw(mut v) }
+    }
+}
+
+fn draw_search(mut v: ui.View<SidebarMsg>) {
+    let look = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 0.0), radius: 6.0, border_w: 1.0, border: .Some(ink(EDGE)), hover_bg: .Some(ink(RAISED))
+    })
+    let text = v.style(ui.Style { font: mono(SIDE_TEXT), color: .Some(ink(GREY)) })
+    v.row("around", ui.Box { pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
+        v.row("search", ui.Box { h: .Fixed(SEARCH), align: .Center, style: look }) { mut v =>
+            v.on_click(.Search)
+            v.describe(0, "Search")
+            v.text("word", "Search", text)
+            v.space()
+            v.text("keys", "⌘K", text)
+        }
+    }
+}
+
+/// The folder's own name. It stays put while the tree scrolls, so there's always a way to the top.
+fn draw_heading(s: Sidebar, l: Library, top: f32, mut v: ui.View<SidebarMsg>) {
+    let target = s.into("")
+    let look = v.style(ui.Style { radius: 4.0, bg: if target { .Some(ink(RED)) } else { .None } })
+    let text = v.style(ui.Style { font: mono(10.5), color: .Some(ink(if target { BLACK } else { GREY })) })
+    let name = std.text.upper(title_of(l.root))
+    let room = fit_width(s.width) - 2.0 * MARGIN - MARGIN - 2.0 * BUTTON - 6.0
+    v.row("top", ui.Box { pad: ui.Insets.xy(MARGIN, 0.0) }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed(ROW), align: .Center, style: look, pad: ui.Insets { left: MARGIN, top: 0.0, right: 3.0, bottom: 0.0 } }) { mut v =>
+            v.text_box("name", clip(name, fitting(room, 10.5)), .Fill, .Hug, text)
+            if s.drag is .None {
+                draw_button("new", "plus", "New note", GREY, .New { folder: "", top }, mut v)
+                draw_button("more", "ellipsis", "More", GREY, .Menu { name: "", folder: true, y: ABOVE - ROW, top }, mut v)
+            }
+        }
+    }
+}
+
+fn fitting(room: f32, size: f32) -> u64 { std.f32.floor(std.num.max(room, 0.0) / (size * LETTER)).to_u64() }
+
+/// Whether letting go now would put something in this folder.
+fn Sidebar.into(s: Sidebar, folder: str) -> bool { s.drag is .Some(d) && d.into is .Some(f) && f == folder }
+
+fn draw_button(key: str, symbol: str, label: str, color: u32, move msg: SidebarMsg, mut v: ui.View<SidebarMsg>) {
+    let look = v.style(ui.Style { radius: 4.0, hover_bg: .Some(ink(EDGE)) })
+    v.row(key, ui.Box { w: .Fixed(BUTTON), h: .Fixed(BUTTON), align: .Center, justify: .Center, style: look }) { mut v =>
+        v.on_click(move msg)
+        v.describe(0, label)
+        v.system_symbol("icon", symbol, 14.0, 11.0, ui.FACE_MEDIUM, .Color { color: ink(color) })
+    }
+}
+
+/// Only the rows that show are drawn. The one being dragged always is, because the drag ends when
+/// its row goes away.
+fn draw_tree(s: Sidebar, t: Tree, current: str, width: f32, mut v: ui.View<SidebarMsg>) {
+    let first = std.num.min(std.f32.floor(t.top / ROW).to_u64(), t.rows.len())
+    let end = std.num.min(first + std.f32.floor(t.tall / ROW).to_u64() + 2, t.rows.len())
+    let held: Option<u64> = if s.drag is .Some(d) { t.rows.find_index { r => r.folder == d.folder && r.name == d.name } } else { .None }
+    let extra: Option<u64> = if held is .Some(i) && (i < first || i >= end) { held } else { .None }
+    let at = ui.ListAt {
+        first, end: if extra is .Some(_) { end + 1 } else { end }, anchor: first
+        top: first.to_f32() * ROW - t.top, sticky: .None, count: t.rows.len()
+    }
+    v.col("tree", ui.Box { h: .Fill }) { mut v =>
+        let look = v.style(ui.Style { pad: ui.Insets.xy(MARGIN, 0.0), clip_children: true })
+        v.list("rows", ui.Box { h: .Fill, style: look }, at) { mut v =>
+            for i in first..end { draw_item(s, t, i, current, width, mut v) }
+            if extra is .Some(i) { draw_item(s, t, i, current, width, mut v) }
+        }
+    }
+    v.on_input { move e =>
+        let .Wheel { dy, .. } = e.kind else { return .Pass }
+        let top = scrolled(t.top + dy, t.rows.len(), .None, t.tall)
+        if top == t.top { return .Take }
+        let into: Option<str> = if s.drag is .Some(d) { t.landing(top, d.name, d.folder, d.x, d.y, width) } else { .None }
+        .Send(.Scroll { top, into })
+    }
+}
+
+fn draw_item(s: Sidebar, t: Tree, i: u64, current: str, width: f32, mut v: ui.View<SidebarMsg>) {
+    let r = t.rows[i]
+    // A note and a folder can have the same name.
+    let key = if r.folder { "${r.name}/" } else { r.name.clone() }
+    let open = !r.folder && r.name == current
+    let target = r.folder && s.into(r.name)
+    let dragged = s.drag is .Some(d) && !d.off && d.folder == r.folder && d.name == r.name
+    let asked = s.menu is .Some(m) && m.folder == r.folder && m.name == r.name
+    let buttons = s.drag is .None && (asked || v.hover_within(v.scope_id().child(key)))
+    let color = if target { BLACK } else if dragged { GREY } else if open { WHITE } else { SOFT }
+    let bg: Option<ui.Color> = if target { .Some(ink(RED)) } else if open { .Some(ink(RAISED)) } else if asked || buttons { .Some(mix(PANEL, RAISED, 0.6)) } else { .None }
+    let look = v.style(ui.Style {
+        radii: .Some(ui.CornerRadii { tl: if open { 0.0 } else { 4.0 }, tr: 4.0, br: 4.0, bl: if open { 0.0 } else { 4.0 } })
+        bg, hover_bg: if bg is .None && s.drag is .None { .Some(mix(PANEL, RAISED, 0.6)) } else { bg }
+        clip_children: true
+    })
+    let text = v.style(ui.Style { font: mono(SIDE_TEXT), color: .Some(ink(color)) })
+    let left = MARGIN + r.depth.to_f32() * STEP
+    let right = if !buttons { MARGIN } else if r.folder { 2.0 * BUTTON + 6.0 } else { BUTTON + 6.0 }
+    let room = width - 2.0 * MARGIN - left - 16.0 - right
+    v.row(key, ui.Box { h: .Fixed(ROW), align: .Center, style: look, pad: ui.Insets { left, top: 0.0, right: 3.0, bottom: 0.0 } }) { mut v =>
+        v.on_click(.Press { name: r.name.clone(), folder: r.folder, top: t.top })
+        v.on_drag { e => dragged_to(s, t, r, e, width) }
+        v.describe(if r.folder && !r.folded { ui.EXPANDED } else { 0 }, title_of(r.name))
+        if open { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 2.0, ROW), fill: ink(RED) }) }
+        if r.folder {
+            v.system_symbol("fold", if r.folded { "chevron.right" } else { "chevron.down" }, 10.0, 8.0, ui.FACE_SEMIBOLD, .Color { color: ink(if target { BLACK } else { GREY }) })
+            v.spacer("gap", .Fixed(6.0), .Fixed(1.0))
+        } else { v.spacer("gap", .Fixed(16.0), .Fixed(1.0)) }
+        v.text_box("name", clip(title_of(r.name).to_owned(), fitting(room, SIDE_TEXT)), .Fill, .Hug, text)
+        if buttons {
+            if r.folder { draw_button("new", "plus", "New note", SOFT, .New { folder: r.name.clone(), top: t.top }, mut v) }
+            draw_button("more", "ellipsis", "More", SOFT, .Menu { name: r.name.clone(), folder: r.folder, y: t.y_of(i), top: t.top }, mut v)
+        }
+    }
+}
+
+fn dragged_to(s: Sidebar, t: Tree, r: Item, e: ui.DragEvent, width: f32) -> Option<SidebarMsg> {
+    let far = s.drag is .Some(_) || e.dx * e.dx + e.dy * e.dy >= SHAKY * SHAKY
+    let into = t.landing(t.top, r.name, r.folder, e.x, e.y, width)
+    match e.kind {
+        .Start => .Some(.Grab { top: t.top })
+        .Move => if far { .Some(.Pull { name: r.name.clone(), folder: r.folder, x: e.x, y: e.y, into }) } else { .None }
+        .End => .Some(if far { .Drop { name: r.name.clone(), folder: r.folder, into } } else { .Press { name: r.name.clone(), folder: r.folder, top: t.top } })
+        .Cancel => .Some(.LetGo)
+    }
+}
+
+/// The name of what's being dragged, next to the pointer.
+fn Drag.draw(d: Drag, mut v: ui.View<SidebarMsg>) {
+    v.key(.Escape, ui.Mods {}, .GiveUp)
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    let look = v.style(ui.Style {
+        overlay: true, blocks_input: false, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(ink(EDGE)), radius: 4.0
+        pad: ui.Insets.xy(8.0, 5.0)
+    })
+    let text = v.style(ui.Style { overlay: true, blocks_input: false, font: mono(SIDE_TEXT), color: .Some(ink(WHITE)) })
+    let pad = ui.Insets { left: std.num.max(d.x + 12.0, 0.0), top: std.num.max(d.y + 10.0, 0.0), right: 0.0, bottom: 0.0 }
+    let name = clip(title_of(d.name).to_owned(), 28)
+    v.col("dragged", ui.Box { w: .Fixed(v.width()), h: .Fixed(v.height()), style: over, pad }) { mut v =>
+        v.row("label", ui.Box { w: .Hug, style: look }) { mut v => v.text("name", name, text) }
+    }
+}
+
+/// The right edge, which resizes, except up where macOS drags the window.
+fn draw_edge(mut v: ui.View<SidebarMsg>) {
+    let line = v.style(ui.Style { bg: .Some(ink(EDGE)), hover_bg: .Some(ink(GREY)), pressed_bg: .Some(ink(RED)), inherit_hover: true })
+    v.col("right", ui.Box { h: .Fill, align: .End }) { mut v =>
+        v.rect("still", ui.Box { w: .Fixed(1.0), h: .Fixed(LIGHTS), style: v.style(ui.Style { bg: .Some(ink(EDGE)) }) })
+        v.row("edge", ui.Box { w: .Fixed(6.0), h: .Fill, justify: .End }) { mut v =>
+            v.on_drag { e => if e.kind is .Move { .Some(.Resize { width: e.rect.x + e.rect.w + e.dx }) } else { .None } }
+            v.rect("line", ui.Box { w: .Fixed(1.0), h: .Fill, style: line })
+        }
+    }
+}
+
+// The menu
+
+/// What the menu offers. The first two are for folders, and the top has only those.
+const CHOICES: [str; 6] = ["New note", "New folder", "Rename", "Move", "Show in Finder", "Delete"]
+
+fn Menu.first(m: Menu) -> u64 { if m.folder { 0 } else { 2 } }
+
+fn Menu.end(m: Menu) -> u64 { if m.name.len() == 0 { 2 } else { CHOICES.len() } }
+
+fn Menu.choice(m: Menu, i: u64) -> Option<SidebarAct> {
+    if i < m.first() || i >= m.end() { return .None }
+    let name = m.name.clone()
+    let folder = m.folder
+    .Some(match i {
+        0 => .NewNote { folder: name }
+        1 => .NewFolder { folder: name }
+        2 => .Rename { name, folder }
+        3 => .Move { name, folder }
+        4 => .Reveal { name, folder }
+        _ => .Delete { name, folder }
+    })
+}
+
+/// The next choice down, or up, going around at the ends.
+fn Menu.step(m: Menu, down: bool) -> u64 {
+    let (first, last) = (m.first(), m.end() - 1)
+    let .Some(i) = m.lit else { return if down { first } else { last } }
+    if down { if i >= last { first } else { i + 1 } } else if i <= first { last } else { i - 1 }
+}
+
+/// Under its row, or above it when there's no room below.
+fn Menu.draw(m: Menu, width: f32, mut v: ui.View<SidebarMsg>) {
+    let tall = (m.end() - m.first()).to_f32() * ROW + 2.0 * MENU_PAD
+    let below = m.y + ROW
+    let y = if below + tall + MARGIN <= v.height() { below } else { std.num.max(m.y - tall, MARGIN) }
+    let x = std.num.max(std.num.min(width - MARGIN - BUTTON - 3.0, v.width() - MENU - MARGIN), 0.0)
+    let over = v.style(ui.Style { overlay: true })
+    let look = v.style(ui.Style {
+        overlay: true, bg: .Some(ink(RAISED)), border_w: 1.0, border: .Some(ink(EDGE)), radius: 6.0, pad: ui.Insets.all(MENU_PAD)
+    })
+    v.stack("menu", ui.Box { w: .Fixed(v.width()), h: .Fixed(v.height()), style: over }) { mut v =>
+        v.key(.Escape, ui.Mods {}, .Close)
+        v.key(.Down, ui.Mods {}, .Light { i: m.step(true) })
+        v.key(.Up, ui.Mods {}, .Light { i: m.step(false) })
+        if m.lit is .Some(i) { v.key(.Enter, ui.Mods {}, .Choose { i }) }
+        v.rect("outside", ui.Box { h: .Fill })
+        v.on_click(.Close)
+        v.decorative()
+        v.col("place", ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { mut v =>
+            v.col("choices", ui.Box { w: .Fixed(MENU), h: .Fixed(tall), style: look }) { mut v =>
+                for i in m.first()..m.end() { draw_option(i, m.lit == .Some(i), mut v) }
+            }
+        }
+    }
+}
+
+fn draw_option(i: u64, lit: bool, mut v: ui.View<SidebarMsg>) {
+    let look = v.style(ui.Style { radius: 4.0, bg: if lit { .Some(ink(RED)) } else { .None }, pad: ui.Insets.xy(MARGIN, 0.0) })
+    let text = v.style(ui.Style { font: mono(SIDE_TEXT), color: .Some(ink(if lit { BLACK } else { WHITE })) })
+    v.row(CHOICES[i], ui.Box { h: .Fixed(ROW), align: .Center, style: look }) { mut v =>
+        v.on_click(.Choose { i })
+        v.describe(0, CHOICES[i])
+        v.text("label", CHOICES[i], text)
+    }
+    v.on_input { move e => if e.kind is .Move && !lit { .Send(.Light { i }) } else { .Pass } }
+}

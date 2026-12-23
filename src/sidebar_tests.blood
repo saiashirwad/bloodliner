@@ -1,0 +1,195 @@
+namespace bloodliner
+
+const PLACES: [str; 6] = ["", "Work", "Work/Old", "Work/Old/Older", "Home", "Plan"]
+const NAMED: [str; 5] = ["Plan", "Ideas", "plan b", "Café", "Old"]
+const TALL: f32 = 420.0
+
+/// Folders, notes in them, and some of the folders folded. The window is too low to show it all.
+fn some_notes(mut random: std.Tape) -> (Library, Sidebar) {
+    let l = Library { root: "/n/Notes" }
+    let s = Sidebar {}
+    for f in PLACES {
+        if f.len() == 0 { continue }
+        l.folders.push(f.clone())
+        if random.pick(3) == 0 { s.folded.push(f.clone()) }
+    }
+    for f in PLACES { for n in NAMED { if random.pick(3) > 0 { l.put(join_name(f, n), "", Stamp {}) } } }
+    l.put("Ideas", "", Stamp {})
+    (l, s)
+}
+
+fn some_note(l: Library, mut random: std.Tape) -> str { l.notes[random.pick(l.notes.len())].name.clone() }
+
+struct Window { s: Sidebar, l: Library, current: str = "", acts: Vec<SidebarAct> = [] }
+
+fn paint(w: Window, mut v: ui.View<SidebarMsg>) {
+    v.row("app", ui.Box { h: .Fill }) { mut v => draw_sidebar(w.s, w.l, w.current, mut v) }
+}
+
+fn update(mut w: Window, move m: SidebarMsg, move c: ui.Cmds<SidebarMsg>) -> ui.Cmds<SidebarMsg> {
+    if w.s.on(move m, mut c) is .Some(act) { w.acts.push(act) }
+    move c
+}
+
+fn open_window(w: Window, mut sh: ui.FakeShell) -> ui.Scene<SidebarMsg> {
+    let scene = ui.Scene.open<SidebarMsg>(512, 800.0, TALL)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(w, mut sh, ui.OutlineText {}, paint)
+    scene
+}
+
+fn tell(mut scene: ui.Scene<SidebarMsg>, mut w: Window, mut sh: ui.FakeShell, ev: ui.Input) {
+    scene.input_with(mut w, ev, paint, update)
+    let _ = scene.step_with(w, mut sh, ui.OutlineText {}, paint)
+}
+
+/// The middle of row `i`.
+fn middle(t: Tree, i: u64) -> f32 { t.y_of(i) + ROW / 2.0 }
+
+/// A row someone could press right now, going by where it is.
+fn some_row(t: Tree, mut random: std.Tape) -> u64 {
+    let seen: Vec<u64> = []
+    for i in 0..t.rows.len() { if middle(t, i) > ABOVE && middle(t, i) < TALL { seen.push(i) } }
+    seen[random.pick(seen.len())]
+}
+
+test "a dragged thing moves only to a folder it isn't in, and never into itself" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (l, s) = some_notes(mut random)
+    let w = Window { s, l }
+    let sh = ui.FakeShell {}
+    let scene = open_window(w, mut sh)
+    let t = w.s.tree(w.l, "", TALL)
+    let i = some_row(t, mut random)
+    let j = some_row(t, mut random)
+    let top = random.pick(5) == 0
+    let to = if top { ABOVE - ROW / 2.0 } else { middle(t, j) }
+    if i == j && !top { return }
+    let given_up = random.pick(5) == 0
+    tell(mut scene, mut w, mut sh, .Down { x: 60.0, y: middle(t, i) })
+    tell(mut scene, mut w, mut sh, .Move { x: 70.0, y: to })
+    if given_up { tell(mut scene, mut w, mut sh, .Key { key: .Escape }); tell(mut scene, mut w, mut sh, .Move { x: 71.0, y: to }) }
+    tell(mut scene, mut w, mut sh, .Up { x: 70.0, y: to })
+    let (what, folder) = (t.rows[i].name.clone(), t.rows[i].folder)
+    let into = if top { "" } else { t.rows[j].name.clone() }
+    let after = join_name(into, title_of(what).to_owned())
+    let good = !given_up && (top || t.rows[j].folder) && after != what && !(folder && "$into/".starts_with("$what/"))
+    if good { assert w.acts == [SidebarAct.MoveTo { name: what, folder, into }] } else { assert w.acts.len() == 0 }
+    assert w.s.drag is .None
+}
+
+test "a shaky click opens a note, or folds and unfolds a folder" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (l, s) = some_notes(mut random)
+    let w = Window { s, l }
+    let sh = ui.FakeShell {}
+    let scene = open_window(w, mut sh)
+    let t = w.s.tree(w.l, "", TALL)
+    let i = some_row(t, mut random)
+    let y = middle(t, i)
+    let shake = random.pick(4).to_f32()
+    tell(mut scene, mut w, mut sh, .Down { x: 60.0, y })
+    tell(mut scene, mut w, mut sh, .Move { x: 60.0 + shake, y: y - 3.0 })
+    tell(mut scene, mut w, mut sh, .Up { x: 60.0 + shake, y: y - 3.0 })
+    let r = t.rows[i]
+    if r.folder { assert w.acts.len() == 0 && w.s.folded.contains(r.name) == !r.folded }
+    else { assert w.acts == [SidebarAct.Open { name: r.name.clone() }] }
+}
+
+test "the open note comes into view, whatever was folded and however low the window is" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (l, s) = some_notes(mut random)
+    let name = some_note(l, mut random)
+    s.top = random.pick(1500).to_f32()
+    s.show(name)
+    let window = 180.0 + random.pick(500).to_f32()
+    let t = s.tree(l, name, window)
+    let at = t.rows.find_index { r => !r.folder && r.name == name }
+    assert at is .Some(_)
+    let y = t.y_of(at ?? 0)
+    assert y >= ABOVE && y + ROW <= window
+}
+
+test "scrolling never leaves the rows, and scrolling to where it is changes nothing" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let rows = random.pick(80)
+    let tall = random.pick(900).to_f32()
+    let at: Option<u64> = if rows > 0 && random.pick(2) == 0 { .Some(random.pick(rows)) } else { .None }
+    let top = scrolled(random.pick(4000).to_f32() - 1000.0, rows, at, tall)
+    assert top >= 0.0 && top <= std.num.max(rows.to_f32() * ROW + BELOW - tall, 0.0)
+    assert scrolled(top, rows, at, tall) == top
+}
+
+test "holding still over a folded folder opens it, unless the pointer has moved on" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let s = Sidebar { folded: ["Work", "Home"] }
+    let cmds = ui.Cmds.new<SidebarMsg>()
+    let _ = s.on(.Pull { name: "Ideas", folder: false, x: 9.0, y: 9.0, into: .Some("Work") }, mut cmds)
+    let left = random.pick(2) == 0
+    if left { let _ = s.on(.Pull { name: "Ideas", folder: false, x: 9.0, y: 40.0, into: .Some("Home") }, mut cmds) }
+    else { let _ = s.on(.Pull { name: "Ideas", folder: false, x: 10.0, y: 9.0, into: .Some("Work") }, mut cmds) }
+    assert cmds.len() == (if left { 2 } else { 1 })
+    let _ = s.on(.Held { turn: 1 }, mut cmds)
+    assert s.folded.contains("Work") == left && s.folded.contains("Home")
+}
+
+test "the edge resizes between its limits, wherever it's dragged" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (l, s) = some_notes(mut random)
+    let w = Window { s, l }
+    let sh = ui.FakeShell {}
+    let scene = open_window(w, mut sh)
+    let x = random.pick(800).to_f32()
+    tell(mut scene, mut w, mut sh, .Down { x: 238.0, y: 300.0 })
+    tell(mut scene, mut w, mut sh, .Move { x, y: 310.0 })
+    tell(mut scene, mut w, mut sh, .Up { x, y: 310.0 })
+    assert w.s.width == std.num.clamp(x + 2.0, NARROWEST, WIDEST)
+}
+
+test "every choice in a menu can be reached with the arrows, and does what it says" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let folder = random.pick(2) == 0
+    let name = if folder && random.pick(2) == 0 { "" } else { "Work/Plan" }
+    let down = random.pick(2) == 0
+    let m = Menu { name: name.clone(), folder, y: 100.0 }
+    let count = if name.len() == 0 { 2u64 } else if folder { 6 } else { 4 }
+    let seen: Vec<SidebarAct> = []
+    for _ in 0..count {
+        m.lit = .Some(m.step(down))
+        if m.choice(m.lit ?? 99) is .Some(act) { if !seen.contains(act) { seen.push(act) } }
+    }
+    assert seen.len() == count
+    assert seen.contains(.Delete { name: name.clone(), folder }) == (name.len() > 0)
+    assert seen.contains(.NewFolder { folder: name.clone() }) == folder
+}
+
+test "a menu opens from its button and Escape closes it" {
+    let l = Library { root: "/n/Notes", folders: ["Work"] }
+    let w = Window { s: Sidebar {}, l }
+    let sh = ui.FakeShell {}
+    let scene = open_window(w, mut sh)
+    let y = ABOVE + ROW / 2.0
+    tell(mut scene, mut w, mut sh, .Move { x: 60.0, y })
+    tell(mut scene, mut w, mut sh, .Down { x: 218.0, y })
+    tell(mut scene, mut w, mut sh, .Up { x: 218.0, y })
+    assert w.s.menu is .Some(m) && m.name == "Work"
+    tell(mut scene, mut w, mut sh, .Key { key: .Down })
+    tell(mut scene, mut w, mut sh, .Key { key: .Escape })
+    assert w.s.menu is .None && w.acts.len() == 0 && !w.s.folded.contains("Work")
+}
+
+test "nothing under the traffic lights can be pressed" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (l, s) = some_notes(mut random)
+    let w = Window { s, l }
+    let sh = ui.FakeShell {}
+    let scene = open_window(w, mut sh)
+    let (x, y) = (random.pick(240).to_f32(), random.pick(40).to_f32())
+    assert scene.pick(.Control, x, y) is .None
+}
+
+test "folded folders stay folded when a folder above them is renamed" {
+    let s = Sidebar { folded: ["Work", "Work/Old", "Workshop"] }
+    s.renamed("Work", "Job")
+    assert s.folded == ["Job", "Job/Old", "Workshop"]
+}
