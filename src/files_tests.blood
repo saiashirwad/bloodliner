@@ -118,3 +118,19 @@ test "nothing is dropped until something is" {
         assert dropped() is .None
     }
 }
+
+test "links find notes whose names another Mac app spelled its own way" {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        // The way TextEdit and Finder write them: a letter, and then its accent.
+        let _ = sh(dir.path(), "mkdir \"$(printf 'E\\314\\201te\\314\\201')\"; printf 'hi' > \"$(printf 'E\\314\\201te\\314\\201/Cafe\\314\\201.md')\"; printf 'hi' > \"$(printf '\\343\\201\\213\\343\\202\\231.md')\"")?
+        let l = Library { root: dir.path() }
+        let _ = l.scan()?
+        assert [e.name.clone() for e in l.notes] == ["Été/Café", "が"] && l.folders == ["Été"]
+        assert l.resolve("Café", "が") == l.find("Été/Café") && l.resolve("été/CAFÉ", "が") == l.find("Été/Café")
+        l.save("Été/Café", "- mine\n")?
+        l.rename("Été/Café", "Été/Thé", false)?
+        assert !l.scan()? && sh(dir.path(), "ls | wc -l; cat *t*/Th*.md")?.trim() == "2\n- mine"
+    }
+}

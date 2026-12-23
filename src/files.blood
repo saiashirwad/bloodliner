@@ -1,13 +1,16 @@
-/// What macOS has to do for us with files: saving one so that it stays the same file, and taking the
-/// ones you drop on the window.
+/// What macOS has to do for us with files: saving one so that it stays the same file, spelling names
+/// the way you type them, and taking the files you drop on the window.
 ///
 /// `provide` puts `MacFs` on top of the ordinary disk. Then every `std.sys.Fs.write` keeps the file's
 /// tags, comments, dates and permissions, and nothing that saves has to know. Tests leave it out and
 /// use `std.sys.MemFs`, or put it on top of the real disk like the app does.
 namespace bloodliner
 
-/// These two are `native/files.m`. Saving works from any thread, and drops only on the main one.
-pub shareable extern service FileSaver { fn save(path: [u8], bytes: [u8]) -> i32 = "bloodliner_file_save" }
+/// These two are `native/files.m`. The first works from any thread, and drops only on the main one.
+pub shareable extern service FileSaver {
+    fn save(path: [u8], bytes: [u8]) -> i32 = "bloodliner_file_save"
+    fn compose(name: [u8], mut out: [u8]) -> u64 = "bloodliner_file_compose"
+}
 
 pub extern service FileDrops {
     fn wake() -> i32 = "bloodliner_file_drop_wake"
@@ -30,7 +33,28 @@ pub layer MacFs: std.sys.Fs needs { std.sys.Fs, FileSaver } {
         if wrong == std.os.EROFS { fail std.sys.io(.Denied, path) }
         if wrong != 0 { fail std.sys.io_of(wrong, path) }
     }
+    /// Mac apps write é in a file's name as an e and an accent, and a keyboard types it as one letter.
+    /// To the Mac both are the same file, so names are given the way you'd type them in a link.
+    fn list(dir: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        let all = std.sys.Fs.list(dir)?
+        for e in mut all {
+            if is_ascii(e.name) { continue }
+            let name = composed(e.name)
+            // Some disks from other systems do tell them apart.
+            if name != e.name && std.sys.Fs.exists("$dir/$name")? { e.name = move name }
+        }
+        all
+    }
     ..
+}
+
+/// The same text with every accent part of its letter.
+fn composed(name: str) -> str needs { FileSaver } {
+    let bytes = std.bytes.of_str(name)
+    let out = Vec.zeroed_u8(name.len())
+    let size = FileSaver.compose(bytes.view_of(), mut out.view_of_mut())
+    out.truncate(size)
+    if size == 0 { name.clone() } else { std.text.from_utf8(out) ?? name.clone() }
 }
 
 /// Files dropped on the window, and where, from its top left corner.

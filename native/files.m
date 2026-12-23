@@ -110,6 +110,20 @@ int32_t bloodliner_file_save(const uint8_t *path, size_t path_len, const uint8_t
     return wrong;
 }
 
+// Names
+
+// Puts accents together with their letters, which only ever makes a name shorter. Answers how long it
+// is now, or 0 if it can't be done.
+uint64_t bloodliner_file_compose(const uint8_t *name, size_t name_len, uint8_t *out, size_t out_len) {
+    @autoreleasepool {
+        NSString *text = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+        NSData *data = [text.precomposedStringWithCanonicalMapping dataUsingEncoding:NSUTF8StringEncoding];
+        if (data.length == 0 || data.length > out_len) return 0;
+        memcpy(out, data.bytes, data.length);
+        return data.length;
+    }
+}
+
 // Dropping
 
 // The UI kit doesn't pass on dropped files, but macOS lets any view in a window take them. So ours
