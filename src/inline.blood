@@ -1,0 +1,279 @@
+/// Markdown inside a row: **bold**, *italic*, `code`, ~~struck out~~, ==highlighted==, [[note links]],
+/// [links](https://blood-lang.org), plain addresses, #tags, headings and quotes. The text itself stays
+/// Markdown. This works out how each part looks, and which characters are only marks. Marks are
+/// hidden, except right where you're editing.
+namespace bloodliner
+
+@derive(Copy, Eq, Show)
+pub struct Look {
+    bold: bool = false
+    italic: bool = false
+    code: bool = false
+    strike: bool = false
+    glow: bool = false
+    link: bool = false
+    tag: bool = false
+    /// The Markdown characters themselves, while they're showing.
+    mark: bool = false
+}
+
+/// A stretch of text that looks the same from end to end.
+@derive(Copy, Eq, Show)
+pub struct Piece { from: u64, to: u64, look: Look, hidden: bool = false }
+
+@derive(Eq, Show)
+pub enum Target { Note(str), Web(str), Tag(str) }
+
+/// `place` is the part that says where it goes, such as the address in [text](address).
+@derive(Eq, Show)
+pub struct Link { from: u64, to: u64, place: Near, target: Target }
+
+/// A range of bytes, such as where the selection is.
+@derive(Copy, Eq, Show)
+pub struct Near { from: u64, to: u64 }
+
+pub struct Inline {
+    pieces: Vec<Piece> = []
+    links: Vec<Link> = []
+    /// 0 for ordinary text, 1 to 3 for headings.
+    heading: u64 = 0
+    quote: bool = false
+    /// A line across the page: "---" on its own.
+    rule: bool = false
+}
+
+/// A line of code: nothing in it means anything.
+pub fn read_code(text: str) -> Inline {
+    let out = Inline {}
+    out.put(0, text.len(), Look { code: true })
+    out
+}
+
+/// Whatever touches `near` shows its marks.
+pub fn read_inline(text: str, near: Option<Near>) -> Inline {
+    let out = Inline {}
+    if text == "---" || text == "***" {
+        out.rule = !touches(near, 0, 3)
+        out.mark(0, 3, Look {}, !out.rule)
+        return out
+    }
+    let from: u64 = 0
+    let hashes: u64 = 0
+    while hashes < text.len() && text.byte(hashes) == '#' { hashes += 1 }
+    if hashes > 0 && hashes <= 6 && hashes < text.len() && text.byte(hashes) == ' ' {
+        out.heading = std.num.min(hashes, 3)
+        from = hashes + 1
+        out.mark(0, from, Look {}, touches(near, 0, from))
+    } else if text.starts_with("> ") {
+        out.quote = true
+        from = 2
+        out.mark(0, from, Look {}, touches(near, 0, from))
+    }
+    out.read(text, from, text.len(), Look { bold: out.heading > 0 }, near)
+    out
+}
+
+fn touches(near: Option<Near>, from: u64, to: u64) -> bool { near is .Some(n) && n.from <= to && n.to >= from }
+
+fn Inline.put(mut o: Inline, from: u64, to: u64, look: Look) {
+    if to > from { o.pieces.push(Piece { from, to, look }) }
+}
+
+fn Inline.mark(mut o: Inline, from: u64, to: u64, look: Look, showing: bool) {
+    if to > from { o.pieces.push(Piece { from, to, look: Look { mark: true, ..look }, hidden: !showing }) }
+}
+
+fn Inline.read(mut o: Inline, text: str, from: u64, to: u64, look: Look, near: Option<Near>) {
+    let start = from
+    let i = from
+    while i < to {
+        let next = o.special(text, start, i, to, look, near)
+        if next > i { i = next; start = next } else { i += 1 }
+    }
+    o.put(start, to, look)
+}
+
+/// Reads the special thing that starts at `i`, if one does, and answers where it ends. `start` is
+/// where the ordinary text before it began.
+fn Inline.special(mut o: Inline, text: str, start: u64, i: u64, to: u64, look: Look, near: Option<Near>) -> u64 {
+    let c = text.byte(i)
+    let next = if i + 1 < to { text.byte(i + 1) } else { ' ' }
+    if c == '\\' && next > ' ' && next < 0x7F && !is_word(next) {
+        o.put(start, i, look)
+        o.mark(i, i + 1, look, touches(near, i, i + 2))
+        o.put(i + 1, i + 2, look)
+        return i + 2
+    }
+    if c == '`' {
+        let .Some(end) = find(text, "`", i + 1, to) else { return i }
+        if end == i + 1 { return i }
+        let showing = touches(near, i, end + 1)
+        o.put(start, i, look)
+        o.mark(i, i + 1, look, showing)
+        o.put(i + 1, end, Look { code: true, ..look })
+        o.mark(end, end + 1, look, showing)
+        return end + 1
+    }
+    if c == '[' && next == '[' { return o.note_link(text, start, i, to, look, near) }
+    if c == '[' || (c == '!' && next == '[') { return o.web_link(text, start, i, to, look, near) }
+    if c == '*' || c == '_' || c == '~' || c == '=' { return o.emphasis(text, start, i, to, look, near) }
+    if c == 'h' && !look.link && fresh(text, i) && (at(text, "https://", i, to) || at(text, "http://", i, to)) {
+        let end = i
+        while end < to && text.byte(end) > ' ' { end += 1 }
+        while end > i && ends_address(text.byte(end - 1)) { end -= 1 }
+        if end < i + 10 { return i }
+        o.put(start, i, look)
+        o.put(i, end, Look { link: true, ..look })
+        o.links.push(Link { from: i, to: end, place: Near { from: i, to: end }, target: .Web(text[i..end].clone()) })
+        return end
+    }
+    if c == '#' && !look.link && fresh(text, i) {
+        let end = i + 1
+        let words = false
+        while end < to && (is_word(text.byte(end)) || text.byte(end) == '-' || text.byte(end) == '/') {
+            if !(text.byte(end) >= '0' && text.byte(end) <= '9') { words = true }
+            end += 1
+        }
+        if !words { return i }
+        o.put(start, i, look)
+        o.put(i, end, Look { tag: true, ..look })
+        o.links.push(Link { from: i, to: end, place: Near { from: i, to: end }, target: .Tag(text[i..end].clone()) })
+        return end
+    }
+    i
+}
+
+/// [[Note]], or [[Note|what it says]].
+fn Inline.note_link(mut o: Inline, text: str, start: u64, i: u64, to: u64, look: Look, near: Option<Near>) -> u64 {
+    let .Some(end) = find(text, "]]", i + 2, to) else { return i }
+    let bar = find(text, "|", i + 2, end)
+    let from = if bar is .Some(b) { b + 1 } else { i + 2 }
+    let place = Near { from: i + 2, to: bar ?? end }
+    let name = text[place.from..place.to].trim()
+    if from == end || name.len() == 0 || name.contains("[") { return i }
+    let showing = touches(near, i, end + 2)
+    o.put(start, i, look)
+    o.mark(i, from, look, showing)
+    o.put(from, end, Look { link: true, ..look })
+    o.mark(end, end + 2, look, showing)
+    o.links.push(Link { from: i, to: end + 2, place, target: .Note(move name) })
+    end + 2
+}
+
+/// [what it says](where it goes), or a picture, which has a ! in front.
+fn Inline.web_link(mut o: Inline, text: str, start: u64, i: u64, to: u64, look: Look, near: Option<Near>) -> u64 {
+    let open = if text.byte(i) == '!' { i + 1 } else { i }
+    let .Some(mid) = find(text, "](", open + 1, to) else { return i }
+    if mid == open + 1 || text[open + 1..mid].contains("[") || text[open + 1..mid].contains("]") { return i }
+    // Addresses can have brackets of their own.
+    let deep: u64 = 1
+    let end = mid + 2
+    while end < to {
+        if text.byte(end) == '(' { deep += 1 }
+        if text.byte(end) == ')' { deep -= 1; if deep == 0 { break } }
+        end += 1
+    }
+    if end == to || end == mid + 2 { return i }
+    let place = text[mid + 2..end].clone()
+    let web = place.contains("://") || place.starts_with("mailto:")
+    let showing = touches(near, i, end + 1)
+    o.put(start, i, look)
+    o.mark(i, open + 1, look, showing)
+    o.read(text, open + 1, mid, Look { link: true, ..look }, near)
+    o.mark(mid, end + 1, look, showing)
+    o.links.push(Link { from: i, to: end + 1, place: Near { from: mid + 2, to: end }, target: if web { .Web(move place) } else { .Note(move place) } })
+    end + 1
+}
+
+fn Inline.emphasis(mut o: Inline, text: str, start: u64, i: u64, to: u64, look: Look, near: Option<Near>) -> u64 {
+    let c = text.byte(i)
+    let double = i + 1 < to && text.byte(i + 1) == c
+    let size: u64 = if double { 2 } else { 1 }
+    let inner = i + size
+    if !double && (c == '~' || c == '=') { return i }
+    // An opening mark hugs the word after it, and a closing one the word before. An underscore
+    // inside a word, as in snake_case, is only an underscore.
+    if inner >= to || text.byte(inner) == ' ' || (c == '_' && i > 0 && is_word(text.byte(i - 1))) { return i }
+    let k = inner
+    while k < to {
+        if text.byte(k) != c { k += 1; continue }
+        let run: u64 = 1
+        while k + run < to && text.byte(k + run) == c { run += 1 }
+        let close = k + run - std.num.min(run, size)
+        let end = close + size
+        let fits = if double { run >= 2 } else { run != 2 }
+        let inside = c == '_' && end < text.len() && is_word(text.byte(end))
+        if fits && close > inner && text.byte(close - 1) != ' ' && !inside {
+            let word = c == '*' || c == '_'
+            let new = Look {
+                bold: look.bold || (word && double), italic: look.italic || (word && !double)
+                strike: look.strike || c == '~', glow: look.glow || c == '=', ..look
+            }
+            let showing = touches(near, i, end)
+            o.put(start, i, look)
+            o.mark(i, inner, look, showing)
+            o.read(text, inner, close, new, near)
+            o.mark(close, end, look, showing)
+            return end
+        }
+        k += run
+    }
+    i
+}
+
+/// Punctuation right after an address belongs to the sentence.
+fn ends_address(b: u8) -> bool {
+    b == '.' || b == ',' || b == ';' || b == ':' || b == '!' || b == '?' || b == ')' || b == ']' || b == '}' || b == '"' || b == '\''
+        || b == '*' || b == '_' || b == '~' || b == '=' || b == '>'
+}
+
+fn is_word(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b >= 0x80
+}
+
+/// Whether a new word can start at `i`.
+fn fresh(text: str, i: u64) -> bool {
+    if i == 0 { return true }
+    let b = text.byte(i - 1)
+    !is_word(b) && b != '/' && b != '#' && b != '&'
+}
+
+fn at(text: str, what: str, i: u64, to: u64) -> bool { i + what.len() <= to && text[i..to].starts_with(what) }
+
+fn find(text: str, what: str, from: u64, to: u64) -> Option<u64> {
+    let i = from
+    while i + what.len() <= to {
+        let same = true
+        for k in 0..what.len() { if text.byte(i + k) != what.byte(k) { same = false; break } }
+        if same { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// Puts a mark such as ** on both sides of what's selected, or takes it off again. Answers the new
+/// text and selection.
+pub fn toggle_mark(text: str, from: u64, to: u64, mark: str) -> (str, u64, u64) {
+    let n = mark.len()
+    let c = mark.byte(0)
+    let before: u64 = 0
+    while before < from && text.byte(from - before - 1) == c { before += 1 }
+    let after: u64 = 0
+    while to + after < text.len() && text.byte(to + after) == c { after += 1 }
+    let around = std.num.min(before, after)
+    // One star is italic, two are bold, and three are both.
+    let on = if c == '*' { if n == 1 { around % 2 == 1 } else { around >= 2 } } else { around >= n }
+    let out: str = ""
+    if on {
+        out.push(text[0..from - n])
+        out.push(text[from..to])
+        out.push(text[to + n..])
+        return (out, from - n, to - n)
+    }
+    out.push(text[0..from])
+    out.push(mark)
+    out.push(text[from..to])
+    out.push(mark)
+    out.push(text[to..])
+    (out, from + n, to + n)
+}

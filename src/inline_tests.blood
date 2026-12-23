@@ -1,0 +1,49 @@
+namespace bloodliner
+
+const BITS: [str; 24] = [
+    "**", "*", "_", "`", "~~", "==", "[[", "]]", "[", "](", ")", "#", "https://a.bc/d", " ", " ", "word", "snake_case"
+    "é", "日本", "👩🏽‍💻", "\\", "|", "# ", "3-4"
+]
+
+fn scribble(mut random: std.Tape) -> str {
+    let out: str = ""
+    for _ in 0..random.pick(14) { out.push(BITS[random.pick(24)]) }
+    out
+}
+
+fn visible(text: str, near: Option<Near>) -> str {
+    let out: str = ""
+    for p in read_inline(text, near).pieces { if !p.hidden { out.push(text[p.from..p.to]) } }
+    out
+}
+
+test "marks are hidden until the caret touches them" {
+    let text = "a **bold** and *it* `x*y` ~~no~~ ==hi== [[Note|this]] [site](https://x.yz) #tag"
+    assert visible(text, .None) == "a bold and it x*y no hi this site #tag"
+    assert visible(text, .Some(Near { from: 5, to: 5 })) == "a **bold** and it x*y no hi this site #tag"
+    assert visible("# Title", .None) == "Title"
+    assert visible("2 * 3 * 4, snake_case_name, a == b, #1, x[1](", .None) == "2 * 3 * 4, snake_case_name, a == b, #1, x[1]("
+}
+
+test "links know where they go" {
+    let found = read_inline("[[Ideas]] [[Work/Plan|plan]] [x](https://a.b/c_(d)) https://e.fg/h. [y](Other.md) #todo/now", .None)
+    let out: Vec<Target> = [l.target.clone() for l in found.links]
+    assert out == [.Note("Ideas"), .Note("Work/Plan"), .Web("https://a.b/c_(d)"), .Web("https://e.fg/h"), .Note("Other.md"), .Tag("#todo/now")]
+}
+
+test "formatting accounts for every character once, and only ever hides marks" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let text = scribble(mut random)
+    let caret = random.pick(text.len() + 1)
+    for near in [Option<Near>.None, .Some(Near { from: caret, to: caret }), .Some(Near { from: 0, to: text.len() })] {
+        let at: u64 = 0
+        for p in read_inline(text, near).pieces {
+            assert p.from == at && p.to > p.from
+            assert text.is_char_boundary(p.to)
+            assert !p.hidden || p.look.mark
+            at = p.to
+        }
+        assert at == text.len()
+    }
+    assert visible(text, .Some(Near { from: 0, to: text.len() })) == text
+}
