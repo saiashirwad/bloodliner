@@ -96,8 +96,22 @@ fn Library.lead(l: Library, link: str, from: str) -> Option<(u64, u64)> {
     .None
 }
 
+/// Links in brackets can have codes for some characters, as in "My%20plan.md". A name that really
+/// has a % in it comes first.
 fn Library.resolve_whole(l: Library, link: str, from: str) -> Option<u64> {
-    let want = std.text.lower(std.text.replace(link.trim(), "%20", " "))
+    if l.resolve_name(link, from) is .Some(i) { return .Some(i) }
+    if link.contains("%") { l.resolve_name(decoded(link), from) } else { .None }
+}
+
+/// Puts back the characters that codes such as %20 stand for.
+fn decoded(link: str) -> str {
+    let out: str = ""
+    std.enc.push_percent_decode_lossy(mut out, link)
+    out
+}
+
+fn Library.resolve_name(l: Library, link: str, from: str) -> Option<u64> {
+    let want = std.text.lower(link.trim())
     if want.ends_with(".md") { want = want[0..want.len() - 3].clone() }
     if want.starts_with("/") { return l.names.lookup_str(want[1..]) }
     if walk_from(std.text.lower(folder_of(from)), want) is .Some(near) {
@@ -129,8 +143,18 @@ fn walk_from(folder: str, path: str) -> Option<str> {
     .Some(move at)
 }
 
-/// The shortest way to write a link to note `i` from note `from`.
+/// The shortest way to write a link to note `i` from note `from`, to go between [[ and ]]. Notes
+/// other apps made can have names with characters that would end the link early.
 pub fn Library.link_to(l: Library, i: u64, from: str) -> str {
+    l.shortest(i, from).replace("|", "%7C").replace("[", "%5B").replace("]", "%5D")
+}
+
+/// The same, to go between ( and ).
+fn Library.path_to(l: Library, i: u64, from: str) -> str {
+    "${l.shortest(i, from)}.md".replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+}
+
+fn Library.shortest(l: Library, i: u64, from: str) -> str {
     let name = l.notes[i].name
     let title = title_of(name)
     if l.resolve_whole(title, from) == .Some(i) { return title.to_owned() }
@@ -244,10 +268,8 @@ fn relink(was: Library, now: Library, i: u64) -> str {
                 let .Some((goal, cut)) = was.lead(to, old) else { continue }
                 if now.resolve(to, new) == .Some(goal) { continue }
                 let path = line.byte(l.place.from - 1) == '('
-                let link = now.link_to(goal, new)
-                if path { link = std.text.replace("$link.md", " ", "%20") }
                 out.push(line[from..l.place.from])
-                out.push(link)
+                out.push(if path { now.path_to(goal, new) } else { now.link_to(goal, new) })
                 if cut < to.len() { out.push(to[cut..]) }
                 from = l.place.to
             }

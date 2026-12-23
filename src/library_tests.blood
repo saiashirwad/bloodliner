@@ -1,16 +1,17 @@
 namespace bloodliner
 
 /// Few names and few folders, so that notes often share a title and links are easy to get wrong.
-const TITLES: [str; 5] = ["Plan", "Ideas", "plan b", "Café", "C# tips"]
+const TITLES: [str; 9] = ["Plan", "Ideas", "plan b", "Café", "C# tips", "a) (b", "50%20 off", "x|y", "[z] w"]
 const FOLDERS: [str; 5] = ["", "Work", "Work/Old", "Home", "Plan"]
 
-fn some_name(mut random: std.Tape) -> str { join_name(FOLDERS[random.pick(5)], TITLES[random.pick(5)]) }
+fn some_name(mut random: std.Tape) -> str { join_name(FOLDERS[random.pick(5)], TITLES[random.pick(9)]) }
 
 /// One of the many ways people write links.
 fn some_link(mut random: std.Tape) -> str {
     let name = some_name(mut random)
     let title = title_of(name).to_owned()
-    let path = std.text.replace(name, " ", "%20")
+    let path = name.replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+    if name.contains("|") || name.contains("[") { return "[there]($path.md)" }
     match random.pick(9) {
         0 => "[[$name]]"
         1 => "[[$name|this one]]"
@@ -167,4 +168,15 @@ test "a link with spaces inside its brackets is renamed whole" {
     let i = l.find("Plan") ?? 9
     let next = l.moved([(i, "Ideas")])
     assert next.notes[next.find("Home") ?? 9].text == "[[Ideas#Now]] [[Ideas]] [[Ideas| this ]]\n"
+}
+
+test "links to names with brackets in them still lead there after a move" {
+    let l = Library { root: "/n" }
+    l.put("Plan", "", Stamp {})
+    l.put("Home", "[a](Plan.md)\n", Stamp {})
+    for name in ["a) b", "(c", "50%20 off", "d (e)"] {
+        let next = l.moved([(l.find("Plan") ?? 9, name.clone())])
+        let home = next.find("Home") ?? 9
+        assert next.notes[home].links.len() == 1 && next.resolve(next.notes[home].links[0].to, "Home") == next.find(name)
+    }
 }
