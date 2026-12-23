@@ -28,6 +28,10 @@ pub struct Library {
     /// Notes by name and by title, both in lowercase.
     names: Map<str, u64> = Map.new()
     titles: Map<str, Vec<u64>> = Map.new()
+    /// Goes up whenever a note or folder comes, goes or gets another name.
+    version: u64 = 0
+    /// Files that aren't text, as they were when we last tried to read them.
+    odd: Map<str, Stamp> = Map.new()
 }
 
 /// Folders deeper than this, or with more in them than this, aren't notes. Someone opened their
@@ -170,16 +174,26 @@ fn Library.shortest(l: Library, i: u64, from: str) -> str {
 
 /// The links in some text, with the line each is on. Code is left alone.
 pub fn links_in(text: str) -> Vec<Pointer> {
-    let out: Vec<Pointer> = []
-    let code = code_lines(text)
-    let k: u64 = 0
+    let found: Vec<Pointer> = []
+    let at: u64 = 0
     let n: u64 = 0
-    for line in split_lines(text) {
-        if k < code.len() && n >= code[k].1 { k += 1 }
-        if k == code.len() || n < code[k].0 {
-            for l in read_inline(line, .None).links { if l.target is .Note(to) { out.push(Pointer { to: to.clone(), line: n }) } }
+    while at < text.len() {
+        let end = line_end(text, at)
+        // Most lines have nothing in them that could be a link, and there are a lot of lines.
+        if text[at..end].contains("[") {
+            for l in read_inline(text[at..end], .None).links { if l.target is .Note(to) { found.push(Pointer { to: to.clone(), line: n }) } }
         }
+        at = end + 1
         n += 1
+    }
+    if found.len() == 0 { return found }
+    let code = code_lines(text)
+    if code.len() == 0 { return found }
+    let out: Vec<Pointer> = []
+    let k: u64 = 0
+    for p in move found {
+        while k < code.len() && p.line >= code[k].1 { k += 1 }
+        if k == code.len() || p.line < code[k].0 { out.push(move p) }
     }
     out
 }
@@ -390,10 +404,14 @@ pub fn Library.scan(mut l: Library, mine: str = "") -> bool needs { std.sys.Fs }
     let folders: Vec<str> = []
     let left = MOST
     let _ = walk(l.root, "", 0, mut names, mut folders, mut left)?
+    let stamps: Vec<Option<Stamp>> = [if name == mine { .None } else { (try stamp_of(l.file(name))).ok() } for name in names]
+    if l.is_same(names, stamps, mine, folders) { return false }
     let notes: Vec<Entry> = []
     let fresh = 0u64
+    let i: u64 = 0
     for name in move names {
-        let file = l.file(name)
+        let stamp = stamps[i]
+        i += 1
         if name == mine {
             if l.find(name) is .Some(k) { notes.push(std.mem.replace(mut l.notes[k], Entry { name: "" })) }
             continue
@@ -403,7 +421,8 @@ pub fn Library.scan(mut l: Library, mine: str = "") -> bool needs { std.sys.Fs }
             notes.push(std.mem.replace(mut l.notes[k], Entry { name: "" }))
             continue
         }
-        let text = try { std.sys.Fs.read_text(file)? } catch { std.sys.IoError { .. } | std.Malformed { .. } => continue }
+        if l.odd.lookup_str(name) == .Some(stamp) { continue }
+        let text = try { std.sys.Fs.read_text(l.file(name))? } catch { std.sys.IoError { .. } | std.Malformed { .. } => { l.odd.insert(move name, stamp); continue } }
         fresh += 1
         notes.push(Entry { name: move name, links: links_in(text), text: move text, stamp })
     }
@@ -413,6 +432,22 @@ pub fn Library.scan(mut l: Library, mine: str = "") -> bool needs { std.sys.Fs }
     l.folders = move folders
     l.sort()
     changed
+}
+
+/// Whether the folder still has exactly the notes and folders we know, in whatever order it lists them.
+/// That's nearly always so, and then there's nothing to sort or to copy.
+fn Library.is_same(l: Library, names: Vec<str>, stamps: Vec<Option<Stamp>>, mine: str, folders: Vec<str>) -> bool {
+    let count: u64 = 0
+    for i in 0..names.len() {
+        let .Some(k) = l.find(names[i]) else { if names[i] == mine || (stamps[i] is .Some(_) && l.odd.lookup_str(names[i]) != stamps[i]) { return false }; continue }
+        if l.notes[k].name != names[i] || (names[i] != mine && stamps[i] != .Some(l.notes[k].stamp)) { return false }
+        count += 1
+    }
+    if count != l.notes.len() || folders.len() != l.folders.len() { return false }
+    let known: Map<str, bool> = Map.new()
+    for f in l.folders { known.insert(f.clone(), true) }
+    for f in folders { if !known.contains_str(f) { return false } }
+    true
 }
 
 /// Lists what's in a folder, and answers whether it belongs in the sidebar. A folder that only has
