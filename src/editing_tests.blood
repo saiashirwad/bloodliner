@@ -1,0 +1,232 @@
+/// Long random runs of every edit there is, on notes full of awkward text. `spec_tests.blood` proves
+/// the rules for tiny outlines of plain words, and this covers what it leaves out: what the text
+/// says, numbers, tasks, deep outlines, and files other apps wrote.
+namespace bloodliner
+
+const SCRAPS: [str; 48] = [
+    "", " ", "  ", "\t", "word", "two words", "é", "e\u{301}", "naïve", "日本語", "한국", "👩🏽‍💻", "🇮🇳", "❤️", "\\", "\\\\", "\\ ", "-", "- ", "* ", "+ "
+    "- - x", "1. ", "12. twelve", "1.", "[ ] ", "[x] ", "[X] ", "[ ]", "[x]", "[X]", "[] ", "\\[ ] ", "\\- ", "\\1. ", "# ", "> ", "> [!note]- "
+    "```", "    code", "collapsed:: true", "collapsed:: true ", "\\collapsed:: true", "id:: 1", "---", "| a | b |", "\u{a0}", "• dot"
+]
+
+const STARTS: [str; 9] = ["", "", "", "- ", "- ", "* ", "1. ", "7. ", "- [ ] "]
+
+fn scrap(mut random: std.Tape) -> str {
+    let out: str = ""
+    for _ in 0..1 + random.pick(3) { out.push(SCRAPS[random.pick(48)]) }
+    out
+}
+
+/// A file as another app might have written it, with any indent, numbering and line ending.
+fn some_file(mut random: std.Tape) -> str {
+    let out: str = ""
+    let returns = random.pick(4) == 0
+    let indent = ["  ", "\t", "    ", " ", "   "][random.pick(5)]
+    for _ in 0..random.pick(14) {
+        for _ in 0..random.pick(4) { out.push(indent) }
+        if random.pick(8) == 0 { out.push(" ") }
+        out.push(STARTS[random.pick(9)])
+        out.push(scrap(mut random))
+        out.push(if returns { "\r\n" } else { "\n" })
+    }
+    if random.pick(4) == 0 { out = out.trim_end() }
+    out
+}
+
+fn stop_in(text: str, mut random: std.Tape) -> u64 {
+    let stops: Vec<u64> = [0]
+    let k: u64 = 0
+    while k < text.len() { k = text.next_grapheme(k); stops.push(k) }
+    stops[random.pick(stops.len())]
+}
+
+fn is_stop(text: str, caret: u64) -> bool {
+    let k: u64 = 0
+    while k < caret && k < text.len() { k = text.next_grapheme(k) }
+    k == caret
+}
+
+fn some_mark(mut random: std.Tape) -> Mark {
+    match random.pick(3) { 0 => .Bullet, 1 => .Number { from: 1, step: 1 }, _ => .Plain }
+}
+
+/// Does one thing, and says what.
+fn act(mut o: Outline, mut random: std.Tape) -> str {
+    let i = random.pick(o.rows.len())
+    let down = random.bool()
+    // What you do to text, you do without rows selected.
+    let n = random.pick(38)
+    if n < 14 && o.selecting() { o.toggle_select() }
+    match n {
+        0 | 1 | 2 | 3 => {
+            let text = o.rows[o.at].text.clone()
+            let to = stop_in(text, mut random)
+            let new = "${text[0..to]}${scrap(mut random)}"
+            let caret = new.len()
+            new.push(text[to..])
+            while !is_stop(new, caret) { caret += 1 }
+            o.type_text(move new, caret, random.bool())
+            "type"
+        }
+        4 => {
+            let start = ["- ", "* ", "1. ", "[] ", "[ ] ", "[x] "][random.pick(6)]
+            let text = "$start${o.rows[o.at].text}"
+            if !is_stop(text, start.len()) { return "nothing" }
+            o.type_text(move text, start.len(), true)
+            o.autoformat()
+            "autoformat $start"
+        }
+        5 | 6 | 7 => { let caret = stop_in(o.rows[o.at].text, mut random); let at = o.at; o.go(at, caret); o.split(); "split at $caret" }
+        8 => { let at = o.at; o.go(at, 0); o.split(); "split at the start" }
+        9 | 10 => { let at = o.at; o.go(at, 0); o.join(); "join" }
+        11 | 12 => { o.join_next(); "join_next" }
+        13 => { o.pick(o.rows[i].id); "pick" }
+        14 => { o.delete(); "delete" }
+        15 | 16 | 17 => { o.indent(); "indent" }
+        18 => { o.outdent(); "outdent" }
+        19 => { o.shove(down); "shove $down" }
+        20 | 21 => { let to = random.pick(o.rows.len() + 1); let depth = random.pick(5); o.drop(to, depth); "drop $to $depth" }
+        22 | 23 => { let mark = some_mark(mut random); o.set_mark(mark); "set_mark $mark" }
+        24 => { o.cycle_task(); "cycle_task" }
+        25 => { o.check(i); "check $i" }
+        26 => { let new = some_file(mut random); let rows = rows_from_text(new); o.paste(move rows); "paste text" }
+        27 => { let note = read_note(some_file(mut random)); o.paste(move note.rows); "paste note" }
+        28 => { let note = read_note(o.copied()); o.paste(move note.rows); "copy and paste" }
+        29 | 30 => { o.toggle_fold(i); "toggle_fold $i" }
+        31 => { if down { o.fold(random.bool()) } else { o.fold_all(random.bool()) }; "fold" }
+        32 => { if o.visible().contains(i) { o.select(o.at, i) }; "select $i" }
+        33 => { if down { o.up() } else { o.down() }; "up or down" }
+        34 => { match random.pick(4) { 0 => o.zoom_in(), 1 => o.zoom_out(), 2 => o.zoom_to(.Some(i)), _ => o.zoom_to(.None) }; "zoom $i" }
+        35 => { o.reach(down); "reach $down" }
+        36 => { o.undo(); "undo" }
+        _ => { o.redo(); "redo" }
+    }
+}
+
+/// The number each row shows.
+fn numbers_of(rows: Vec<Row>) -> Vec<u64> {
+    let numbers = Numbers {}
+    [numbers.next(r) for r in rows]
+}
+
+/// What's wrong with an outline, whatever was done to it.
+fn wrong_with(o: Outline) -> str {
+    if o.rows.len() == 0 || o.rows[0].depth != 0 { return "it doesn't start at the edge" }
+    for i in 0..o.rows.len() {
+        if i > 0 && o.rows[i].depth > o.rows[i - 1].holds() { return "row $i is inside nothing" }
+        if o.rows[i].plain() && !(o.rows[i].task is .None) { return "row $i is a task without a bullet" }
+        for k in 0..i { if o.rows[k].id == o.rows[i].id { return "two rows are the same one" } }
+    }
+    let shown = o.visible()
+    if !shown.contains(o.at) { return "the caret is off screen" }
+    if o.from is .Some(f) && !shown.contains(f) { return "the selection is off screen" }
+    if o.zoom is .Some(_) && o.page() is .None { return "it's zoomed into nothing" }
+    if !is_stop(o.rows[o.at].text, o.caret) { return "the caret is inside a letter" }
+    ""
+}
+
+fn all_text(o: Outline) -> str { std.text.join([r.text.clone() for r in o.rows], "") }
+
+/// How often each byte occurs, for edits that can put text in another order.
+fn bytes_in(o: Outline) -> Vec<u64> {
+    let out = Vec.filled(256, 0u64)
+    for r in o.rows { for i in 0..r.text.len() { out[r.text.byte(i).to_u64()] += 1 } }
+    out
+}
+
+fn text_of(o: Outline, id: u64) -> Option<str> { if o.find(id) is .Some(i) { .Some(o.rows[i].text.clone()) } else { .None } }
+
+fn is_one(words: str, word: str) -> bool { std.text.split(words, " ").contains(word) }
+
+/// What an edit did to rows it had no business with.
+fn harm_done(a: Outline, what: str, b: Outline) -> str {
+    let word = std.text.split(what, " ")[0]
+    if is_one("split join join_next", word) && bytes_in(a) != bytes_in(b) { return "it lost something" }
+    if is_one("indent outdent set_mark cycle_task check toggle_fold fold zoom select pick up reach", word) {
+        if all_text(a) != all_text(b) { return "it changed what's written" }
+    }
+    if is_one("shove drop", word) {
+        if a.rows.len() != b.rows.len() { return "moving changed how many rows there are" }
+        for r in a.rows { if text_of(b, r.id) != .Some(r.text.clone()) { return "moving changed a row" } }
+    }
+    if is_one("type autoformat", word) {
+        let (was, now) = (numbers_of(a.rows), numbers_of(b.rows))
+        for i in 0..a.rows.len() {
+            let same = a.rows[i].text == b.rows[i].text && a.rows[i].depth == b.rows[i].depth && (word == "autoformat" || was[i] == now[i])
+            if i != b.at && !same { return "typing changed row $i" }
+        }
+    }
+    if is_one("paste copy", word) {
+        // Only an empty row makes way for what's pasted.
+        for r in a.rows { if r.text.len() > 0 && text_of(b, r.id) != .Some(r.text.clone()) { return "pasting lost a row" } }
+    }
+    if word == "delete" {
+        let (first, end) = a.chosen()
+        for i in 0..a.rows.len() { if (i < first || i >= end) && text_of(b, a.rows[i].id) is .None { return "delete took too much" } }
+    }
+    if is_one("fold toggle_fold zoom pick undo redo delete", word) { return "" }
+    let shown = b.visible()
+    for i in a.visible() { if b.find(a.rows[i].id) is .Some(k) && !shown.contains(k) { return "a row went off screen" } }
+    ""
+}
+
+/// What's different once rows are saved and read again.
+fn lost_by_saving(rows: Vec<Row>, format: Format) -> str {
+    let back = read_note(write_note(rows, format)).rows
+    if back.len() != rows.len() { return "${rows.len()} rows came back as ${back.len()}" }
+    let (was, now) = (numbers_of(rows), numbers_of(back))
+    for i in 0..rows.len() {
+        let a = rows[i]
+        let b = back[i]
+        let blank = a.plain() && a.text.trim().len() == 0 && b.text.len() == 0
+        if a.text != b.text && !blank { return "row $i: the text" }
+        if a.depth != b.depth { return "row $i: the depth" }
+        if a.plain() != b.plain() || (a.mark is .Bullet) != (b.mark is .Bullet) || was[i] != now[i] { return "row $i: the mark" }
+        if a.task != b.task { return "row $i: the task" }
+        let inside = i + 1 < rows.len() && rows[i + 1].depth > a.depth
+        if inside && a.folded != b.folded { return "row $i: the fold" }
+    }
+    ""
+}
+
+fn same_state(a: Outline, b: Outline) -> bool {
+    a.rows == b.rows && a.at == b.at && a.caret == b.caret && a.from == b.from && a.zoom == b.zoom
+}
+
+fn drawn(o: Outline) -> str {
+    let out = "caret ${o.caret} from ${o.from} zoom ${o.zoom}"
+    for i in 0..o.rows.len() {
+        let r = o.rows[i]
+        out.push("\n${if i == o.at { ">" } else { " " }}$i d${r.depth} ${r.mark} ${r.task}${if r.folded { " folded" } else { "" }} ${std.json.encode(r.text)}")
+        if r.raw is .Some(raw) { out.push("   raw ${std.json.encode(raw)}") }
+    }
+    out
+}
+
+test "nothing you do breaks the outline, and what you see is what's saved" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let note = read_note(if random.pick(3) == 0 { "" } else { some_file(mut random) })
+    let format = note.format.clone()
+    let o = Outline.from_rows(move note.rows)
+    // How things were just before the first edit that can be undone.
+    let start = o.clone()
+    for _ in 0..random.pick(80) {
+        let before = o.clone()
+        if o.past.len() == 0 { start = o.clone() }
+        let what = act(mut o, mut random)
+        let wrong = wrong_with(o)
+        if wrong == "" { wrong = harm_done(before, what, o) }
+        if wrong == "" { wrong = lost_by_saving(o.rows, format) }
+        if wrong != "" {
+            let _ = dbg("$what: $wrong\n${drawn(before)}\n${drawn(o)}\n${std.json.encode(write_note(o.rows, format))}")
+            assert false
+        }
+    }
+    let end = o.clone()
+    let steps: u64 = 0
+    while o.past.len() > 0 { o.undo(); steps += 1 }
+    // The caret may have moved between then and the edit itself.
+    if steps > 0 { assert o.rows == start.rows && o.zoom == start.zoom }
+    for _ in 0..steps { o.redo() }
+    assert same_state(o, end)
+}

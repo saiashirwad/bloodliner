@@ -309,10 +309,30 @@ pub fn Outline.redo(mut o: Outline) {
 /// line, so a line break in the text becomes a space.
 pub fn Outline.type_text(mut o: Outline, move text: str, caret: u64, new_step: bool) {
     if !o.typing || new_step { o.remember() }
-    o.rows[o.at].text = if text.contains("\n") || text.contains("\r") { text.replace("\n", " ").replace("\r", " ") } else { move text }
+    let here = o.at
+    // A blank line doesn't end a numbered list and words do, but typing them shouldn't renumber it.
+    let next: Option<u64> = if o.rows[here].plain() && o.rows[here].text.is_empty() != text.is_empty() { o.list_below(here) } else { .None }
+    let number = if next is .Some(k) { o.number_of(k) } else { 0 }
+    o.rows[here].text = if text.contains("\n") || text.contains("\r") { text.replace("\n", " ").replace("\r", " ") } else { move text }
+    if next is .Some(k) && o.number_of(k) != number { o.rows[k].mark = .Number { from: number, step: RESTART } }
     o.caret = caret
     o.typing = true
     o.rev += 1
+}
+
+/// The numbered row that comes next after a plain one, with only blank lines between.
+fn Outline.list_below(o: Outline, i: u64) -> Option<u64> {
+    for k in i + 1..o.rows.len() {
+        if o.rows[k].mark is .Number { .. } { return .Some(k) }
+        if !o.rows[k].plain() || o.rows[k].text.len() > 0 { return .None }
+    }
+    .None
+}
+
+fn Outline.number_of(o: Outline, i: u64) -> u64 {
+    let numbers = Numbers {}
+    for k in 0..i { let _ = numbers.next(o.rows[k]) }
+    numbers.next(o.rows[i])
 }
 
 /// Enter. The text after the caret moves to a new row, which goes inside this one if this one has

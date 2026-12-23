@@ -42,3 +42,14 @@ test "folding a row the page is inside leaves the page alone" {
     o.toggle_fold(0)
     assert o.at == 1 && o.visible() == [1, 2]
 }
+
+test "writing between the rows of a list doesn't change their numbers" {
+    let o = Outline.from_markdown("1. a\n\n2. b\n3. c\n")
+    o.go(1, 0)
+    o.type_text("words", 5, true)
+    assert o.markdown() == "1. a\nwords\n2. b\n3. c\n"
+    let p = Outline.from_markdown("1. a\nwords\n1. b\n2. c\n")
+    p.go(1, 0)
+    p.type_text("", 0, true)
+    assert p.markdown() == "1. a\n\n1. b\n2. c\n"
+}
