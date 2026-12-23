@@ -348,6 +348,17 @@ test "a note that another app empties is empty here too" {
     }
 }
 
+test "a note moves into a folder with its own name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work", "- a\n")?
+        put("Work/Plan", "- b\n")?
+        let b = Bench.open("Work")?
+        b.drag(b.at_side("Work", false), b.at_side("Work", true))
+        assert b.stage.app.name == "Work/Work" && says("Work/Work") == "- a\n" && b.stage.app.library.folders == ["Work"]
+        assert b.wrong(false) == ""
+    }
+}
+
 test "the page scrolls back when what's below goes away" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?
@@ -360,5 +371,25 @@ test "the page scrolls back when what's below goes away" {
         put("Ideas", "- nothing\n")?
         b.wait(2500)
         assert b.stage.app.scroll == 0.0
+    }
+}
+
+test "renaming another note leaves a new one that has no file yet alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        let b = Bench.open("Plan")?
+        b.stage.app.open("Home/New")
+        b.stage.app.rename("Plan", "Goal", false)
+        b.give(.Look)
+        assert b.wrong(false) == "" && b.stage.app.library.find("Home/New") is .None
+        // Another app deletes the note while you read it. What it said stays until you leave.
+        b.stage.app.open("Goal")
+        b.give(.Look)
+        std.sys.Fs.remove("$HOME/Goal.md")?
+        b.wait(2500)
+        put("Ideas", "- c\n")?
+        b.wait(2500)
+        b.stage.app.rename("Ideas", "Ideas 2", false)
+        assert b.here() == "a"
     }
 }

@@ -288,10 +288,12 @@ fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
     rename_in(mut a.recent, from, to, folder)
     for s in mut a.shelf { if new_name(s.name, from, to, folder) is .Some(new) { s.name = move new } }
     if new_name(a.name, from, to, folder) is .Some(new) { a.name = move new }
+    // Which folders there are may have changed too.
+    let _ = a.scan()
     // This note may have linked to it.
     let text = a.seen()
-    if text != write_note(a.outline.rows, a.format) { a.take(text) }
-    a.mentions = a.library.mentions(a.name)
+    if a.library.find(a.name) is .Some(_) && text != write_note(a.outline.rows, a.format) { a.take(text) }
+    a.find_mentions()
 }
 
 fn rename_in(mut names: Vec<str>, from: str, to: str, folder: bool) {
