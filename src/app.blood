@@ -151,6 +151,8 @@ fn App.show(mut a: App, name: str) needs { World } {
     }
     a.name = name.clone()
     a.scroll = 0.0
+    // It may have come from another app since the last look.
+    if a.library.find(name) is .None && a.library.read(name) is .Says { text } { a.library.note_seen(name, text) }
     let text = a.seen()
     let kept = a.shelf.find_index { s => s.name == name && s.text == text }
     if kept is .Some(i) && a.shelf.try_remove(i) is .Some(s) {
@@ -192,7 +194,8 @@ pub fn App.look(mut a: App) needs { World } {
         let ours = if a.outline.rev == a.saved { a.seen() } else { write_note(a.outline.rows, a.format) }
         a.settle(move ours)
     }
-    let changed = try { a.library.scan()? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
+    let mine = a.name.clone()
+    let changed = try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
     if changed { a.mentions = a.library.mentions(a.name) }
     a.measure_pictures()
 }
@@ -201,9 +204,13 @@ pub fn App.look(mut a: App) needs { World } {
 /// `sync.blood` for why nothing gets lost.
 fn App.settle(mut a: App, move ours: str) needs { World } {
     let seen = a.seen()
-    // If the file is gone, someone moved or deleted it. What you've typed since still gets saved.
-    let now = a.library.read(a.name) ?? seen.clone()
     let name = a.name.clone()
+    let now = match a.library.read(name) {
+        .Says { text } => text.clone()
+        // If the file is gone, someone moved or deleted it. What you've typed since still gets saved.
+        .Gone => seen.clone()
+        .Unreadable => { if ours != seen { a.step_aside(ours) }; return }
+    }
     match decide(ours, seen, now) {
         .Nothing => a.saved = a.outline.rev
         .Write => if a.write(name, ours) { a.saved = a.outline.rev }
@@ -215,6 +222,18 @@ fn App.settle(mut a: App, move ours: str) needs { World } {
             a.problem = "Another app changed this note too. What you wrote is in “${title_of(spare)}”."
         }
     }
+}
+
+/// The file is there, but it isn't text any more, or we can't read it. So it's left alone, and you
+/// carry on in a copy.
+fn App.step_aside(mut a: App, ours: str) needs { World } {
+    let old = a.name.clone()
+    let spare = a.library.free_name("$old (my copy)")
+    if !a.write(spare, ours) { return }
+    a.name = spare.clone()
+    a.saved = a.outline.rev
+    a.sidebar.show(spare)
+    a.problem = "“${title_of(old)}” can't be read any more, so you're now writing in “${title_of(spare)}”."
 }
 
 fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
@@ -238,8 +257,9 @@ fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
     if from == to { return }
     let taken = if folder { a.library.folders.contains(to) } else { a.library.find(to) is .Some(i) && a.library.notes[i].name != from }
     if taken { a.problem = "There's already something called “${title_of(to)}” there."; return }
-    a.save()
-    if !folder && a.library.find(from) is .None { a.name = to.clone(); return }
+    // This reads what other apps changed first, so fixing links in those notes can't undo that.
+    a.look()
+    if !folder && a.library.find(from) is .None { a.name = to.clone(); a.sidebar.show(to); return }
     try { a.library.rename(from, to, folder)?; a.problem = "" } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't rename “${title_of(from)}”: $kind"; return } }
     if folder { a.sidebar.renamed(from, to) }
     rename_in(mut a.back, from, to, folder)
@@ -906,10 +926,16 @@ pub fn App.lay_out(mut a: App) {
     a.page = arrange(a.outline, s, { place, room => if picture_file(a.library.root, a.name, place) is .Some(f) { .Some(a.pictures.shown(f, room)) } else { .None } })
 }
 
+fn is_ascii(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) >= 0x80 { return false } }
+    true
+}
+
 /// Letters in this note that we haven't measured yet.
 pub fn App.strangers(a: App) -> Vec<str> {
     let out: Vec<str> = []
     for r in a.outline.rows {
+        if is_ascii(r.text) { continue }
         let i: u64 = 0
         while i < r.text.len() {
             let next = r.text.next_grapheme(i)

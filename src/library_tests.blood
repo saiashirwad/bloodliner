@@ -156,6 +156,41 @@ test "renaming and deleting work on disk, folders and all" {
         assert !std.sys.Fs.exists("/n/Projects/Day job/Old/Notes.md")?
         assert [e.name.clone() for e in l.notes].len() == 2 && l.folders == []
         l.delete("Home", false)?
-        assert !std.sys.Fs.exists("/n/Home.md")? && l.read("Road map") == .Some("- a\n")
+        assert !std.sys.Fs.exists("/n/Home.md")? && l.read("Road map") == .Says { text: "- a\n" } && l.read("Home") == .Gone
+    }
+}
+
+test "folders with only pictures in them stay out of the sidebar" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/n/Work/assets")?
+        std.sys.Fs.make_dir_all("/n/Home/assets/deep")?
+        write_file("/n/Work/assets/cat.png", "x")?
+        write_file("/n/Work/Plan.md", "- a\n")?
+        write_file("/n/Home/assets/deep/dog.png", "x")?
+        write_file("/n/Home/assets/Dogs.md", "- a\n")?
+        std.sys.Fs.make_dir_all("/n/New")?
+        let l = Library { root: "/n" }
+        let _ = l.scan()?
+        assert l.folders == ["Home", "Home/assets", "New", "Work"]
+    }
+}
+
+test "a scan leaves the open note as we last saw it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/n")?
+        write_file("/n/Plan.md", "- a\n")?
+        write_file("/n/Other.md", "- a\n")?
+        let l = Library { root: "/n" }
+        let _ = l.scan()?
+        write_file("/n/Plan.md", "- someone else was here\n")?
+        write_file("/n/Other.md", "- and here\n")?
+        write_file("/n/New.md", "- not ours\n")?
+        assert l.scan("Plan")?
+        assert [e.text.clone() for e in l.notes] == ["- not ours\n", "- and here\n", "- a\n"]
+        std.sys.Fs.remove("/n/Plan.md")?
+        assert l.scan("Plan")? && l.find("Plan") is .None
+        write_file("/n/Fresh.md", "- theirs\n")?
+        let _ = l.scan("Fresh")?
+        assert l.find("Fresh") is .None
     }
 }

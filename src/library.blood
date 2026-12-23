@@ -269,15 +269,21 @@ fn relink(was: Library, now: Library, i: u64) -> str {
 // The disk
 
 /// Looks at the folder again, and answers whether anything changed. Only files that changed are read.
-pub fn Library.scan(mut l: Library) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// `mine` is the open note. It's left as we last saw it, because `App.settle` has to be the one to
+/// notice when someone else changed it.
+pub fn Library.scan(mut l: Library, mine: str = "") -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let names: Vec<str> = []
     let folders: Vec<str> = []
     let left = MOST
-    walk(l.root, "", 0, mut names, mut folders, mut left)?
+    let _ = walk(l.root, "", 0, mut names, mut folders, mut left)?
     let notes: Vec<Entry> = []
     let fresh = 0u64
     for name in move names {
         let file = l.file(name)
+        if name == mine {
+            if l.find(name) is .Some(k) { notes.push(std.mem.replace(mut l.notes[k], Entry { name: "" })) }
+            continue
+        }
         let stamp = try { stamp_of(file)? } catch { std.sys.IoError { .. } => continue }
         if l.find(name) is .Some(k) && l.notes[k].name == name && l.notes[k].stamp == stamp {
             notes.push(std.mem.replace(mut l.notes[k], Entry { name: "" }))
@@ -295,20 +301,27 @@ pub fn Library.scan(mut l: Library) -> bool needs { std.sys.Fs } fails { std.sys
     changed
 }
 
-fn walk(root: str, folder: str, depth: u64, mut names: Vec<str>, mut folders: Vec<str>, mut left: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Lists what's in a folder, and answers whether it belongs in the sidebar. A folder that only has
+/// other files, such as pictures, doesn't. An empty one does, because someone just made it.
+fn walk(root: str, folder: str, depth: u64, mut names: Vec<str>, mut folders: Vec<str>, mut left: u64) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let here = if folder.len() == 0 { root.clone() } else { "$root/$folder" }
+    let notes = false
+    let others = false
     for e in std.sys.Fs.list(here)? {
-        if left == 0 { return }
+        if left == 0 { break }
         left -= 1
         if e.name.starts_with(".") || e.name == "node_modules" { continue }
         let name = join_name(folder, e.name)
         if e.kind is .Dir && depth < DEEPEST {
-            folders.push(name.clone())
             // A folder we aren't allowed into is only a folder with nothing to show.
-            try { walk(root, name, depth + 1, mut names, mut folders, mut left)? } catch { std.sys.IoError { .. } => {} }
-        }
-        if e.kind is .File && name.ends_with(".md") && e.name.len() > 3 { names.push(name[0..name.len() - 3].clone()) }
+            let shows = try { walk(root, name, depth + 1, mut names, mut folders, mut left)? } catch { std.sys.IoError { .. } => true }
+            if shows { folders.push(name.clone()); notes = true }
+        } else if e.kind is .File && name.ends_with(".md") && e.name.len() > 3 {
+            names.push(name[0..name.len() - 3].clone())
+            notes = true
+        } else { others = true }
     }
+    notes || !others
 }
 
 fn stamp_of(file: str) -> Stamp needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -316,14 +329,21 @@ fn stamp_of(file: str) -> Stamp needs { std.sys.Fs } fails { std.sys.IoError } {
     Stamp { changed: about.modified.ns, size: about.len }
 }
 
+/// The old file stays whole until the new one is on the disk for good, and who may read it stays
+/// the same.
 fn write_file(file: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let bytes = std.bytes.of_str(text)
-    std.sys.Fs.write_atomic(file, bytes.view_of())?
+    std.sys.Fs.write(file, std.bytes.of_str(text))?
 }
 
-/// What a note's file says right now. Nothing, if it's gone.
-pub fn Library.read(l: Library, name: str) -> Option<str> needs { std.sys.Fs } {
-    (try std.sys.Fs.read_text(l.file(name))).ok()
+/// What's in a note's file right now. `Unreadable` is a file that isn't text, or isn't ours to read.
+@derive(Eq, Show)
+pub enum OnDisk { Gone, Says { text: str }, Unreadable }
+
+pub fn Library.read(l: Library, name: str) -> OnDisk needs { std.sys.Fs } {
+    try { .Says { text: std.sys.Fs.read_text(l.file(name))? } } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { .Gone } else { .Unreadable }
+        std.Malformed { .. } => .Unreadable
+    }
 }
 
 /// A name nothing has yet: "Plan", or else "Plan 2" and so on.

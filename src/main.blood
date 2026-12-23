@@ -42,12 +42,8 @@ fn run() -> u8 needs { ui.WindowHost, World, std.sys.Env, std.sys.Stdio } {
         { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) },
     ) {
         if !started { started = true; let _ = r.send(mut app, ui.app.MAIN, .Look) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) } }
-        if app.outline.rev != measured || app.name != shown {
-            measured = app.outline.rev
-            shown = app.name.clone()
-            measure(mut r, mut app)
-            remember(memory, app)
-        }
+        if app.outline.rev != measured || app.name != shown { measured = app.outline.rev; measure(mut r, mut app) }
+        if app.name != shown { shown = app.name.clone(); remember(memory, app) }
         do_errand(mut r, mut app)
         load_pictures(mut r, mut app)
         let cursor = app.cursor()
