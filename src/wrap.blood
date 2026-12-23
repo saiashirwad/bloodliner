@@ -13,13 +13,14 @@ pub fn Widths.of(w: Widths, letter: str) -> f32 {
 }
 
 /// A place the caret can be: before the character at byte `at`.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Stop { at: u64, line: u64, x: f32 }
 
 /// A stretch of one line that's drawn in one go.
-@derive(Copy)
+@derive(Copy, Eq)
 pub struct Run { from: u64, to: u64, line: u64, x: f32, w: f32, look: Look }
 
+@derive(Eq)
 pub struct Flow {
     /// How far the text reaches on each line, not counting the spaces at its end.
     lines: Vec<f32> = []
@@ -108,6 +109,13 @@ fn Flow.turn(mut f: Flow, at: u64, ink: f32) {
     f.lines.push(ink)
     let last = f.stops.len() - 1
     f.stops[last] = Stop { at, line: f.lines.len(), x: 0.0 }
+}
+
+/// Whether text that was wrapped to `was` would come out the same at another width. A single line
+/// does, as long as nothing at its end hangs over the edge.
+fn Flow.fits(f: Flow, was: f32, width: f32) -> bool {
+    let end = if f.stops.len() > 0 { f.stops[f.stops.len() - 1].x } else { 0.0 }
+    was == width || (f.lines.len() == 1 && end < was && end <= width)
 }
 
 /// Where the caret is drawn for byte `at`.

@@ -95,3 +95,70 @@ test "dropped rows land where the line shows" (seed: u64) {
     assert o.rows[o.at].id == id && o.rows[o.at].depth == l.depth && o.rows.len() == count
     assert o.visible().contains(o.at)
 }
+
+/// One thing someone could do to an outline: edit it, select, fold, zoom or undo.
+fn change(mut o: Outline, mut random: std.Tape) {
+    let shown = o.visible()
+    let i = shown[random.pick(shown.len())]
+    match random.pick(20) {
+        0 | 1 | 2 | 3 => { if o.selecting() { o.toggle_select() }; let text = PASSAGES[random.pick(14)].clone(); let caret = text.floor_char_boundary(random.pick(text.len() + 1)); o.type_text(move text, caret, random.bool()) }
+        4 => o.split()
+        5 => if !o.selecting() { o.join() }
+        6 => o.indent()
+        7 => o.outdent()
+        8 => o.shove(random.bool())
+        9 => o.delete()
+        10 => o.toggle_fold(i)
+        11 => o.fold_all(random.bool())
+        12 => o.zoom_in()
+        13 => o.zoom_out()
+        14 => o.undo()
+        15 => o.redo()
+        16 => o.select(shown[random.pick(shown.len())], i)
+        17 => o.set_mark(match random.pick(3) { 0 => .Plain, 1 => .Number { from: 8, step: 1 }, _ => .Bullet })
+        18 => o.cycle_task()
+        _ => { let caret = random.pick(o.rows[i].text.len() + 1); o.go(i, caret) }
+    }
+}
+
+/// Whether two rows are drawn the same, down to the last letter, and would be kept the same too.
+fn same_row(a: Placed, b: Placed) -> bool {
+    let look = a.look.pieces == b.look.pieces && a.look.links == b.look.links && a.look.heading == b.look.heading && a.look.quote == b.look.quote && a.look.rule == b.look.rule
+    let place = a.i == b.i && a.id == b.id && a.y == b.y && a.h == b.h && a.x == b.x && a.left == b.left && a.top == b.top && a.room == b.room
+    let kind = a.size == b.size && a.line == b.line && a.number == b.number && a.bare == b.bare && a.code == b.code && a.heading == b.heading
+    look && place && kind && a.flow == b.flow && a.pictures == b.pictures && a.text == b.text && a.near == b.near
+}
+
+fn same_page(a: Page, b: Page) -> bool {
+    if a.rows.len() != b.rows.len() { return false }
+    for k in 0..a.rows.len() { if !same_row(a.rows[k], b.rows[k]) { return false } }
+    a.w == b.w && a.h == b.h && a.left == b.left && a.width == b.width && a.crumbs == b.crumbs && a.end == b.end && a.mentions == b.mentions && a.count == b.count && a.height == b.height && a.letters == b.letters
+}
+
+test "a page kept through any run of changes is the same as one made from scratch" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (o, kept) = some_page(mut random)
+    let s = Setting { title: "Title", w: 700.0, h: 600.0 }
+    let cat: f32 = 200.0
+    for _ in 0..30u64 {
+        match random.pick(12) {
+            0 => s.w = 180.0 + random.pick(900).to_f32()
+            // Dragging the window's edge, a point at a time.
+            1 | 2 => s.w += random.pick(5).to_f32() - 2.0
+            3 => s.widths.odd.insert(["日", "本", "語", "é", "と"][random.pick(5)].clone(), 0.9)
+            4 => cat = 50.0 + random.pick(300).to_f32()
+            5 => s.count = random.pick(3)
+            // Another note, whose rows go by the same ids.
+            6 => { let (other, _) = some_page(mut random); o = move other }
+            _ => change(mut o, mut random)
+        }
+        s.typed = o.rows[o.at].text.clone()
+        // Unfinished input is on the page before it's in the outline.
+        if random.pick(6) == 0 { s.typed.push("´") }
+        s.near = if o.selecting() { .None } else { .Some(Near { from: o.caret, to: o.caret }) }
+        let next = arrange(o, s, { place, room => if place == "cat.png" { .Some((std.num.min(cat, room), 90.0)) } else { .None } }, move kept)
+        let fresh = arrange(o, s, { place, room => if place == "cat.png" { .Some((std.num.min(cat, room), 90.0)) } else { .None } })
+        assert same_page(next, fresh)
+        kept = move next
+    }
+}

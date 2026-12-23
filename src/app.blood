@@ -922,8 +922,11 @@ pub fn App.lay_out(mut a: App) {
     let sel = if composing { f.marked } else { f.selection }
     let near: Option<Near> = if a.outline.selecting() { .None } else { .Some(Near { from: sel.start(), to: sel.end() }) }
     let typed = if composing { f.marked_line.clone() } else { f.value.clone() }
-    let s = Setting { title: title_of(a.name).to_owned(), typed: move typed, near, count: a.mentions.len(), widths: a.widths.clone(), w: a.w - a.page_x(), h: a.view_h() }
-    a.page = arrange(a.outline, s, { place, room => if picture_file(a.library.root, a.name, place) is .Some(f) { .Some(a.pictures.shown(f, room)) } else { .None } })
+    // `arrange` only looks at the widths, so they're lent to it, not copied for every key.
+    let s = Setting { title: title_of(a.name).to_owned(), typed: move typed, near, count: a.mentions.len(), widths: std.mem.replace(mut a.widths, Widths {}), w: a.w - a.page_x(), h: a.view_h() }
+    let last = std.mem.replace(mut a.page, Page {})
+    a.page = arrange(a.outline, s, { place, room => if picture_file(a.library.root, a.name, place) is .Some(f) { .Some(a.pictures.shown(f, room)) } else { .None } }, move last)
+    a.widths = move s.widths
 }
 
 fn is_ascii(text: str) -> bool {
