@@ -215,25 +215,26 @@ pub fn Library.search(l: Library, what: str, limit: u64) -> Vec<Place> {
 // Moving notes
 
 /// The same notes after some of them get new names, with every link rewritten that would otherwise
-/// break or lead somewhere else. `moves` pairs a note with its new name.
-pub fn Library.moved(l: Library, moves: Vec<(u64, str)>) -> Library {
+/// break or lead somewhere else. `moves` pairs a note with its new name. When they move because their
+/// whole folder does, `folder` is its old and new name. Then the pictures in it move too. Files are
+/// looked for where they are now, so ask this before anything moves on the disk.
+pub fn Library.moved(l: Library, moves: Vec<(u64, str)>, folder: Option<(str, str)> = .None) -> Library needs { std.sys.Fs } {
     let next = Library { root: l.root.clone(), folders: l.folders.clone() }
     for e in l.notes { next.notes.push(Entry { name: e.name.clone(), text: e.text.clone(), stamp: e.stamp }) }
     for (i, name) in moves { next.notes[i].name = name.clone() }
     next.index()
     for i in 0..l.notes.len() {
         if l.notes[i].links.len() == 0 { continue }
-        let text = relink(l, next, i)
+        let text = relink(l, next, i, folder)
         next.notes[i].links = links_in(text)
         next.notes[i].text = move text
     }
     next
 }
 
-/// The text of note `i`, with its links changed as little as it takes to lead to the same notes.
-fn relink(was: Library, now: Library, i: u64) -> str {
-    let old = was.notes[i].name
-    let new = now.notes[i].name
+/// The text of note `i`, with its links changed as little as it takes to lead to the same notes and
+/// files.
+fn relink(was: Library, now: Library, i: u64, folder: Option<(str, str)>) -> str needs { std.sys.Fs } {
     let text = was.notes[i].text
     let out: str = ""
     let fenced = false
@@ -247,15 +248,10 @@ fn relink(was: Library, now: Library, i: u64) -> str {
         else if !fenced {
             for l in read_inline(line, .None).links {
                 let .Note(to) = l.target else { continue }
-                let .Some((goal, cut)) = was.lead(to, old) else { continue }
-                if now.resolve(to, new) == .Some(goal) { continue }
-                let place = line[l.place.from..l.place.to]
                 let path = line.byte(l.place.from - 1) == '('
-                let link = now.link_to(goal, new)
-                if path { link = std.text.replace("$link.md", " ", "%20") }
+                let .Some(link) = new_link(was, now, i, folder, to, path) else { continue }
                 out.push(line[from..l.place.from])
                 out.push(link)
-                if cut < to.len() { out.push(place[cut..]) }
                 from = l.place.to
             }
         }
@@ -263,6 +259,77 @@ fn relink(was: Library, now: Library, i: u64) -> str {
         if end < text.len() { out.push("\n") }
         at = end + 1
     }
+    out
+}
+
+/// What a link in note `i` has to say from now on. Nothing, if it can stay the way it is. `path` is
+/// whether it's written as [text](path), where a space would end it.
+fn new_link(was: Library, now: Library, i: u64, folder: Option<(str, str)>, to: str, path: bool) -> Option<str> needs { std.sys.Fs } {
+    let old = was.notes[i].name
+    let new = now.notes[i].name
+    let file = new_path(old, new, folder, to, path)
+    let kind: Option<std.sys.FileKind> = if file is .Some(_) { was.kind_at(old, to) } else { .None }
+    // Following a link tries files first too. But [[Plan]] is a note, even next to a folder called Plan.
+    if kind is .Some(k) && !(k is .Dir) && !to.ends_with(".md") { return file }
+    if was.lead(to, old) is .Some((goal, cut)) {
+        if now.resolve(to, new) == .Some(goal) { return .None }
+        let link = now.link_to(goal, new)
+        if path { link = std.text.replace("$link.md", " ", "%20") }
+        return .Some("$link${to[cut..]}")
+    }
+    // And if there's no such note yet, it's still a note you mean to write.
+    if kind is .None || (kind == .Some(.Dir) && !path && !to.ends_with("/")) { .None } else { file }
+}
+
+/// What's on the disk where a link leads, if anything.
+fn Library.kind_at(l: Library, note: str, to: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let .Some(file) = picture_file(l.root, note, to) else { return .None }
+    if (try std.sys.Fs.stat(file)).ok() is .Some(about) { .Some(about.kind) } else { .None }
+}
+
+/// How to write the path to a file after the note, the file or both have moved. Nothing, if it stays
+/// the same, or doesn't start at the note's folder. Whether there's a file isn't checked.
+fn new_path(old: str, new: str, folder: Option<(str, str)>, to: str, path: bool) -> Option<str> {
+    if folder is .None && folder_of(old) == folder_of(new) { return .None }
+    let plain = unescape(to)
+    if picture_file("", "", to) is .None || plain.starts_with("/") || plain.starts_with("~/") { return .None }
+    let goal = steps(folder_of(old), plain)
+    if folder is .Some((from, into)) { goal = carried(goal, from, into) }
+    if steps(folder_of(new), plain) == goal { return .None }
+    let way = std.text.join(way_to(steps("", folder_of(new)), goal), "/")
+    if way.len() == 0 { way = "." }
+    if to.ends_with("/") { way.push("/") }
+    // A [[link]] can have most things in it as they are.
+    .Some(if path || way.contains("%") || way.contains("[") || way.contains("]") { file_link(way) } else { way })
+}
+
+/// The folders to go through from the top, and then the file. It starts with ".." if it's outside.
+fn steps(folder: str, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in std.text.split("$folder/$path", "/") {
+        if part == "." || part == "" { continue }
+        if part == ".." && out.len() > 0 && out[out.len() - 1] != ".." { out.truncate(out.len() - 1) } else { out.push(part.clone()) }
+    }
+    out
+}
+
+/// Where a file is after the folder `from` became `to`.
+fn carried(file: Vec<str>, from: str, to: str) -> Vec<str> {
+    let old = steps("", from)
+    if file.len() < old.len() { return file.clone() }
+    // Capitals don't matter to the Mac's disk.
+    for i in 0..old.len() { if std.text.lower(file[i]) != std.text.lower(old[i]) { return file.clone() } }
+    let out = steps("", to)
+    for i in old.len()..file.len() { out.push(file[i].clone()) }
+    out
+}
+
+/// How to get from a folder to a file.
+fn way_to(folder: Vec<str>, file: Vec<str>) -> Vec<str> {
+    let same: u64 = 0
+    while same < folder.len() && same + 1 < file.len() && folder[same] == file[same] { same += 1 }
+    let out: Vec<str> = [".." for _ in same..folder.len()]
+    for i in same..file.len() { out.push(file[i].clone()) }
     out
 }
 
@@ -375,11 +442,13 @@ pub fn Library.add_folder(mut l: Library, folder: str) needs { std.sys.Fs } fail
     l.sort()
 }
 
-/// Gives a note, or a folder with everything in it, a new name or place. Links are fixed to match.
+/// Gives a note, or a folder with everything in it, a new name or place. Links are fixed to match. If
+/// one of the notes to fix is locked, nothing happens at all.
 pub fn Library.rename(mut l: Library, from: str, to: str, folder: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     let moves: Vec<(u64, str)> = []
     for i in 0..l.notes.len() { if new_name(l.notes[i].name, from, to, folder) is .Some(name) { moves.push((i, name)) } }
-    let next = l.moved(moves)
+    let next = l.moved(moves, if folder { .Some((from.clone(), to.clone())) } else { .None })
+    for i in 0..next.notes.len() { if next.notes[i].text != l.notes[i].text { check_unlocked(l.file(l.notes[i].name))? } }
     l.add_folder(folder_of(to).to_owned())?
     if folder { std.sys.Fs.rename("${l.root}/$from", "${l.root}/$to")? } else { std.sys.Fs.rename(l.file(from), l.file(to))? }
     for i in 0..next.notes.len() {
@@ -392,6 +461,11 @@ pub fn Library.rename(mut l: Library, from: str, to: str, folder: bool) needs { 
     l.notes = move next.notes
     l.folders = move folders
     l.sort()
+}
+
+/// Fails if a file is there but we may not write to it.
+fn check_unlocked(file: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(file)? { std.sys.Fs.close(std.sys.Fs.open(file, .WriteOnly)?)? }
 }
 
 /// What `name` is called after `from` becomes `to`. Nothing, if it stays the same.

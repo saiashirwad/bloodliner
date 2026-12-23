@@ -24,6 +24,33 @@ fn some_link(mut random: std.Tape) -> str {
     }
 }
 
+/// Files that aren't notes, in and around the library. Each of them says where it was at first.
+const FILES: [str; 4] = ["cat.png", "assets/cat.png", "assets/my dog (1).png", "assets/50%25 [x].pdf"]
+
+fn make_files(mut random: std.Tape) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["", "/n", "/n/Work", "/n/Work/Old", "/n/Home", "/n/Plan"] {
+        std.sys.Fs.make_dir_all("$folder/assets")?
+        std.sys.Fs.write("$folder/assets/id", std.bytes.of_str("$folder/assets"))?
+        for f in FILES { if random.pick(4) > 0 { std.sys.Fs.write("$folder/$f", std.bytes.of_str("$folder/$f"))? } }
+    }
+}
+
+/// A link to a file, which may not be there.
+fn some_file_link(mut random: std.Tape) -> str {
+    let up = ["", "", "./", "../", "../../", "../../../", "../assets/../"][random.pick(7)]
+    let path = "$up${join_name(FOLDERS[random.pick(5)], FILES[random.pick(4)])}"
+    match random.pick(9) {
+        0 => "[[$path]]"
+        1 => "[[$path|a file]]"
+        2 => "[here](${file_link(path)})"
+        3 => "![](/n/${file_link(path)})"
+        4 => "![](~/${file_link(path)})"
+        5 => "![](https://a.b/${file_link(path)})"
+        6 => "[all](${up}assets/)"
+        _ => "![a cat](${file_link(path)})"
+    }
+}
+
 fn some_library(mut random: std.Tape) -> Library {
     let l = Library { root: "/n" }
     for _ in 0..1 + random.pick(6) {
@@ -32,6 +59,7 @@ fn some_library(mut random: std.Tape) -> Library {
         let text: str = "# Heading\n"
         for _ in 0..random.pick(5) {
             text.push("- see ${some_link(mut random)} and *${some_link(mut random)}*, ok\n")
+            if random.pick(2) == 0 { text.push("  - ${some_file_link(mut random)}, ${some_file_link(mut random)}\n") }
             if random.pick(4) == 0 { text.push("```\n${some_link(mut random)}\n```\n") }
         }
         l.put(name, text, Stamp {})
@@ -39,11 +67,31 @@ fn some_library(mut random: std.Tape) -> Library {
     l
 }
 
-/// Where every link in every note leads.
-fn leads(l: Library) -> Vec<Option<u64>> {
-    let out: Vec<Option<u64>> = []
-    for e in l.notes { for p in e.links { out.push(l.resolve(p.to, e.name)) } }
+/// Every link in a note: what it says, and what you get when you follow it. `names` is what the notes
+/// were called at first.
+fn follow(l: Library, i: u64, names: Vec<str>) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    for p in l.notes[i].links {
+        let file = picture_file(l.root, l.notes[i].name, p.to) ?? ""
+        let about = (try std.sys.Fs.stat(file)).ok()
+        // A folder is known by what's in it.
+        let seen = if about is .Some(it) && it.kind is .File && !p.to.ends_with(".md") { (try std.sys.Fs.read_text(file)).ok() ?? "" }
+            else if l.resolve(p.to, l.notes[i].name) is .Some(k) { names[k].clone() }
+            else if about is .Some(_) { (try std.sys.Fs.read_text("$file/id")).ok() ?? "" }
+            else { "" }
+        out.push((p.to.clone(), move seen))
+    }
     out
+}
+
+/// Links lead where they did, and those that led nowhere or don't depend on where the note is say
+/// what they said.
+fn check_links(was: Vec<(str, str)>, now: Vec<(str, str)>) needs { std.test.Asserts } {
+    assert was.len() == now.len()
+    for k in 0..was.len() {
+        let (to, seen) = was[k].clone()
+        if seen == "" || to.starts_with("/n/") || to.starts_with("~/") { assert now[k].0 == to } else { assert now[k].1 == seen }
+    }
 }
 
 fn without_links(text: str) -> str {
@@ -60,27 +108,90 @@ fn without_links(text: str) -> str {
 }
 
 test "moving notes never breaks a link or changes where it leads" (seed: u64) {
-    let random = std.tape.fresh(seed)
-    let before = some_library(mut random)
-    let moves: Vec<(u64, str)> = []
-    let taken: Vec<str> = [std.text.lower(e.name) for e in before.notes]
-    for _ in 0..1 + random.pick(3) {
-        let i = random.pick(before.notes.len())
-        let name = some_name(mut random)
-        let twice = false
-        for (k, _) in moves { if k == i { twice = true } }
-        if twice || taken.contains(std.text.lower(name)) { continue }
-        taken.push(std.text.lower(name))
-        moves.push((i, move name))
+    provide { std.sys.MemFs } {
+        let random = std.tape.fresh(seed)
+        make_files(mut random)?
+        let before = some_library(mut random)
+        let moves: Vec<(u64, str)> = []
+        let taken: Vec<str> = [std.text.lower(e.name) for e in before.notes]
+        for _ in 0..1 + random.pick(3) {
+            let i = random.pick(before.notes.len())
+            let name = some_name(mut random)
+            let twice = false
+            for (k, _) in moves { if k == i { twice = true } }
+            if twice || taken.contains(std.text.lower(name)) { continue }
+            taken.push(std.text.lower(name))
+            moves.push((i, move name))
+        }
+        let after = before.moved(moves)
+        let names: Vec<str> = [e.name.clone() for e in before.notes]
+        // Nothing but links is touched, and notes that didn't have to change didn't.
+        for i in 0..before.notes.len() {
+            check_links(follow(before, i, names), follow(after, i, names))
+            assert without_links(before.notes[i].text) == without_links(after.notes[i].text)
+            if moves.len() == 0 { assert before.notes[i].text == after.notes[i].text }
+        }
     }
-    let after = before.moved(moves)
-    let was = leads(before)
-    let now = leads(after)
-    assert was.len() == now.len()
-    for k in 0..was.len() { if was[k] is .Some(_) { assert now[k] == was[k] } }
-    // Nothing but links is touched, and notes that didn't have to change didn't.
-    for i in 0..before.notes.len() { assert without_links(before.notes[i].text) == without_links(after.notes[i].text) }
-    if moves.len() == 0 { for i in 0..before.notes.len() { assert before.notes[i].text == after.notes[i].text } }
+}
+
+test "moving a folder takes its pictures along, and no link to them breaks" (seed: u64) {
+    provide { std.sys.MemFs } {
+        let random = std.tape.fresh(seed)
+        make_files(mut random)?
+        let l = Library { root: "/n" }
+        for e in some_library(mut random).notes { l.save(e.name, e.text)? }
+        for _ in 0..1 + random.pick(3) {
+            let names: Vec<str> = [e.name.clone() for e in l.notes]
+            let folder = random.pick(3) > 0
+            let from = if folder { FOLDERS[1 + random.pick(4)].clone() } else { names[random.pick(names.len())].clone() }
+            let to = join_name(["", "Work", "Home", "New/Deep", "Plan"][random.pick(5)], ["Moved", "Old", "a b"][random.pick(3)])
+            let there = if folder { "/n/$to" } else { "/n/$to.md" }
+            if to.starts_with("$from/") || std.sys.Fs.exists(there)? || (folder && !std.sys.Fs.exists("/n/$from")?) { continue }
+            let was: Vec<Vec<(str, str)>> = [follow(l, i, names) for i in 0..names.len()]
+            l.rename(from, to, folder)?
+            // The list is in a new order now, so this has what each note in it was called.
+            let old: Vec<str> = [e.name.clone() for e in l.notes]
+            for k in 0..names.len() { if l.find(new_name(names[k], from, to, folder) ?? names[k].clone()) is .Some(i) { old[i] = names[k].clone() } }
+            for i in 0..old.len() {
+                check_links(was[names.find_index { n => n == old[i] } ?? 0], follow(l, i, old))
+                assert std.sys.Fs.read_text(l.file(l.notes[i].name))? == l.notes[i].text
+            }
+        }
+    }
+}
+
+test "pictures are found again from the note's new place" {
+    provide { std.sys.MemFs } {
+        for f in ["/n/assets/my cat.png", "/n/Work/assets/plan.png", "/up.pdf"] {
+            std.sys.Fs.make_dir_all(folder_of(f).to_owned())?
+            std.sys.Fs.write(f, [1, 2, 3])?
+        }
+        let l = Library { root: "/n" }
+        l.save("Plan", "![](assets/my%20cat.png) [[assets/my cat.png]] [up](../up.pdf) ![](assets/gone.png) ![](Work/assets/plan.png)\n")?
+        l.save("Work/Ideas", "![](assets/plan.png) ![](./assets/plan.png) ![](../assets/my cat.png) [[ Plan#Now]]\n")?
+        l.rename("Plan", "Home/Old/Road map", false)?
+        assert std.sys.Fs.read_text("/n/Home/Old/Road map.md")?
+            == "![](../../assets/my%20cat.png) [[../../assets/my cat.png]] [up](../../../up.pdf) ![](assets/gone.png) ![](../../Work/assets/plan.png)\n"
+        assert std.sys.Fs.read_text("/n/Work/Ideas.md")? == "![](assets/plan.png) ![](./assets/plan.png) ![](../assets/my cat.png) [[Road map#Now]]\n"
+        // Its pictures come along, so nothing in it changes but the way out.
+        l.rename("Work", "Home/Job", true)?
+        assert std.sys.Fs.read_text("/n/Home/Job/Ideas.md")? == "![](assets/plan.png) ![](./assets/plan.png) ![](../../assets/my%20cat.png) [[Road map#Now]]\n"
+        assert std.sys.Fs.read_text("/n/Home/Old/Road map.md")?.contains("![](../Job/assets/plan.png)")
+    }
+}
+
+test "nothing moves if a note with a link to fix is locked" {
+    provide { std.sys.Host, MacFs, FileSaver } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let l = Library { root: dir.path() }
+        l.save("Plan", "- a\n")?
+        l.save("Home", "[[Plan]]\n")?
+        let _ = sh(dir.path(), "chmod 444 Home.md")?
+        let failed = try { l.rename("Plan", "Road map", false)?; false } catch { std.sys.IoError { kind, .. } => kind is .Denied }
+        assert failed && l.find("Plan") is .Some(_)
+        assert sh(dir.path(), "ls; cat Home.md")? == "Home.md\nPlan.md\n[[Plan]]\n"
+    }
 }
 
 test "a link to any note leads to that note" (seed: u64) {
