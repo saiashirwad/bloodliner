@@ -295,6 +295,19 @@ test "lines from any app become rows, whatever they end with" {
     }
 }
 
+test "the caret stays in sight when the window gets smaller, unless you've scrolled away" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n")?
+        let b = Bench.open("Plan")?
+        for _ in 0..19u64 { b.key(.Down) }
+        b.give(.Resize { w: 600.0, h: 400.0 })
+        assert b.stage.app.sees_caret()
+        b.give(.Wheel { dy: -5000.0 })
+        b.give(.Resize { w: 600.0, h: 380.0 })
+        assert b.stage.app.scroll == 0.0
+    }
+}
+
 test "the page scrolls back when what's below goes away" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?

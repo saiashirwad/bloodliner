@@ -347,7 +347,13 @@ pub fn on(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { World } {
         .PastePicture(png) => a.paste_picture(png)
         .PasteFiles(paths) => a.paste_files(paths)
         .Ready => return
-        .Resize { w, h } => { a.w = w; a.h = h; a.lay_out(); a.scroll_by(0.0) }
+        .Resize { w, h } => {
+            let seen = a.sees_caret()
+            a.w = w
+            a.h = h
+            a.lay_out()
+            if seen { a.follow() }
+        }
         .Look => a.look()
     }
     if a.outline.rev != rev || a.outline.zoom != zoom { a.let_go() }
