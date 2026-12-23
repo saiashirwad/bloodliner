@@ -724,7 +724,11 @@ fn App.press_row(mut a: App, key: ui.KeyIn, mods: ui.Mods) {
     let at_start = plain && sel.empty() && sel.caret == 0
     let at_end = plain && sel.empty() && sel.caret == size
     match key {
-        .Enter => a.outline.split()
+        .Enter => {
+            // It takes the place of what's selected, like any other key you type.
+            if !sel.empty() { let was = a.field.value.clone(); let _ = a.field.cut(); a.take_text(was, true) }
+            a.outline.split()
+        }
         .Left if at_start => a.outline.back()
         .Right if at_end => a.outline.forward()
         .Backspace if at_start => a.outline.join()

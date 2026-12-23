@@ -1151,3 +1151,13 @@ test "Page Down and Page Up look further without moving the caret" {
         assert b.stage.app.scroll == 0.0 && b.here() == "row 0!"
     }
 }
+
+test "Enter replaces the text that's selected" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- one two three\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Left, ui.Mods { opt: true, shift: true }); b.key(.Left, ui.Mods { opt: true, shift: true })
+        b.key(.Enter)
+        assert b.rows() == "- one \n- \n"
+    }
+}
