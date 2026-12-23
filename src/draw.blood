@@ -279,10 +279,15 @@ fn draw_typing(a: App, mut v: ui.View<Msg>) {
             v.spacer("before", .Fixed(std.num.max(0.0, x)), .Fill)
             v.text_field("field", "Row", a.field, ui.FieldSpec { w: .Fixed(1.0), h: .Fixed(h), style: hidden }) { move change => .Type { change: move change } }
             v.on_input { move e =>
+                // It's in the way of the mouse right where you clicked last, so what happens on it
+                // happens to the page.
+                if e.kind is .Down | .Move | .Up | .Cancel {
+                    let (left, top) = (e.rect.x - a.page_x(), e.rect.y - STRIP)
+                    return on_mouse(a, ui.InputEvent { x: e.x + left, y: e.y + top, ..e })
+                }
                 match move e.kind {
                     .Key { key, .. } if ours(key, e.mods) => .Send(.Key { key, mods: e.mods })
                     .Composing { text, caret } => .Send(.Compose { text: move text, caret })
-                    .Down { .. } => .Take
                     .Blur => .Send(.Blur)
                     _ => .Pass
                 }

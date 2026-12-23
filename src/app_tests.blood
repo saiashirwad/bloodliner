@@ -418,6 +418,22 @@ test "pasting an address over selected words, and words with spaces around them"
     }
 }
 
+test "double-clicking selects a word, and three clicks select the row" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n- one two three\n")?
+        let b = Bench.open("Plan")?
+        let (x, y) = b.at_text(1, 5)
+        b.click(x, y)
+        for want in ["two", "one two three"] {
+            b.now += 100_000_000
+            b.send(.Tick { now_ns: b.now })
+            b.send(.Down { x, y })
+            b.send(.Up { x, y })
+            assert b.stage.app.field.selected() == want
+        }
+    }
+}
+
 // Things that went wrong once
 
 test "a click on an empty part of the sidebar leaves the keyboard in the page" {
