@@ -995,6 +995,33 @@ test "renaming another note leaves a new one that has no file yet alone" {
     }
 }
 
+test "what couldn't be saved is still there after leaving the note, and is saved as soon as it can be" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Work/Plan", "- a\n")?
+        put("Ideas", "- b\n")?
+        let b = Bench.open("Work/Plan")?
+        // A file sits where the folder was, so nothing can be saved in it.
+        std.sys.Fs.remove_tree("$HOME/Work")?
+        std.sys.Fs.write("$HOME/Work", [1])?
+        b.say(" kept")
+        b.wait(400)
+        assert b.stage.app.problem.len() > 0
+        b.stage.app.open("Ideas")
+        b.give(.Look)
+        b.stage.app.open("Work/Plan")
+        assert b.here() == "a kept"
+        b.stage.app.open("Ideas")
+        b.wait(20000)
+        assert b.stage.app.problem.len() > 0
+        std.sys.Fs.remove("$HOME/Work")?
+        put("Work/Plan", "- theirs\n")?
+        b.wait(2500)
+        assert says("Work/Plan") == "- theirs\n" && says("Work/Plan (my copy)") == "- a kept\n" && says("Ideas") == "- b\n"
+        b.wait(20000)
+        assert b.stage.app.problem == ""
+    }
+}
+
 test "a message stays long enough to read, and then goes" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?

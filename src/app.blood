@@ -56,7 +56,10 @@ pub enum Hold {
 pub enum Errand { Copy { text: str }, Paste, PickFolder, PickPicture }
 
 /// A note you've had open. It keeps its undo history and its place.
-struct Shelved { name: str, text: str, outline: Outline, format: Format, scroll: f32 }
+struct Shelved { name: str, text: str, outline: Outline, format: Format, scroll: f32, saved: u64 }
+
+/// Whether it has changes that couldn't be saved, because the disk was full for one.
+fn Shelved.unsaved(s: Shelved) -> bool { s.outline.rev != s.saved }
 
 pub struct App {
     library: Library = Library {}
@@ -166,26 +169,29 @@ fn App.show(mut a: App, name: str) needs { World } {
         let text = a.seen()
         let outline = std.mem.replace(mut a.outline, Outline {})
         let format = std.mem.replace(mut a.format, Format {})
-        a.shelf.push(Shelved { name: move me, text: move text, outline: move outline, format: move format, scroll: a.scroll })
+        a.shelf.push(Shelved { name: move me, text: move text, outline: move outline, format: move format, scroll: a.scroll, saved: a.saved })
     }
     a.name = name.clone()
     a.scroll = 0.0
     // It may have come from another app since the last look.
     if a.library.find(name) is .None && a.library.read(name) is .Says { text } { a.library.note_seen(name, text) }
     let text = a.seen()
-    let kept = a.shelf.find_index { s => s.name == name && s.text == text }
+    let kept = a.shelf.find_index { s => s.name == name && (s.text == text || s.unsaved()) }
     if kept is .Some(i) && a.shelf.try_remove(i) is .Some(s) {
         a.scroll = s.scroll
         a.outline = move s.outline
         a.format = move s.format
+        a.saved = s.saved
+        // The next save compares with what this was written over.
+        if s.text != text { let was = s.text.clone(); a.library.note_seen(name, was) }
     } else {
         let note = read_note(text)
         a.outline = Outline.from_rows(move note.rows)
         a.format = move note.format
         let end = a.outline.rows[0].text.len()
         a.outline.go(0, end)
+        a.saved = a.outline.rev
     }
-    a.saved = a.outline.rev
     a.recent.retain { r => r != name }
     a.recent.push(name.clone())
     if a.recent.len() > 30 { let _ = a.recent.try_remove(0) }
@@ -207,12 +213,29 @@ pub fn App.save(mut a: App) needs { World } {
     a.settle(write_note(a.outline.rows, a.format))
 }
 
+/// Tries again to save notes you've left that couldn't be saved then.
+fn App.save_shelf(mut a: App) needs { World } {
+    for i in 0..a.shelf.len() {
+        if !a.shelf[i].unsaved() { continue }
+        let name = a.shelf[i].name.clone()
+        let ours = write_note(a.shelf[i].outline.rows, a.shelf[i].format)
+        let now = match a.library.read(name) { .Says { text } => text.clone(), .Gone => a.shelf[i].text.clone(), .Unreadable => "" }
+        let free = a.library.read(name) is .Unreadable || decide(ours, a.shelf[i].text, now) is .Take | .Fork
+        let to = if free { a.free_name("$name (my copy)") } else { name.clone() }
+        if ours != now && !a.write(to, ours) { continue }
+        a.shelf[i].saved = a.shelf[i].outline.rev
+        a.shelf[i].text = move ours
+        if to != name { a.problem = "What you wrote in “${title_of(name)}” is in “${title_of(to)}”." }
+    }
+}
+
 /// Looks for changes other apps made, to this note and to the rest.
 pub fn App.look(mut a: App) needs { World } {
     if a.name.len() > 0 {
         let ours = if a.outline.rev == a.saved { a.seen() } else { write_note(a.outline.rows, a.format) }
         a.settle(move ours)
     }
+    a.save_shelf()
     if a.scan() { a.find_mentions() }
     a.measure_pictures()
 }
@@ -266,7 +289,7 @@ fn App.step_aside(mut a: App, ours: str) needs { World } {
 fn App.free_name(a: App, name: str) -> str needs { World } {
     let out = a.library.free_name(name)
     let n: u64 = 2
-    while a.library.find(out) is .Some(_) || !(a.library.read(out) is .Gone) { out = "$name $n"; n += 1 }
+    while a.library.find(out) is .Some(_) || ((try std.sys.Fs.exists(a.library.file(out))).ok() ?? false) { out = "$name $n"; n += 1 }
     out
 }
 
