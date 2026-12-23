@@ -30,9 +30,11 @@ pub enum Msg {
     PasteFiles { paths: Vec<str> }
     /// Something finished loading, so it can be drawn.
     Ready
-    Resize { w: f32, h: f32 }
-    /// Another app may have changed something.
+    /// The window has another size, or it came to the front or went behind another.
+    Window { w: f32, h: f32, front: bool }
+    /// Another app may have changed something: in the folder, or only in the open note.
     Look
+    LookHere
     /// A message has been up long enough.
     Hush { told: u64 }
     Save
@@ -101,6 +103,7 @@ pub struct App {
     /// The window, and how far down the page it shows.
     w: f32 = 1040.0
     h: f32 = 720.0
+    front: bool = true
     scroll: f32 = 0.0
     /// The mouse, and what it's over.
     x: f32 = -1.0
@@ -260,13 +263,18 @@ fn App.save_shelf(mut a: App) needs { World } {
     }
 }
 
-/// Looks for changes other apps made, to this note and to the rest.
-pub fn App.look(mut a: App) needs { World } {
+/// Looks for changes other apps made to the open note, and tries again to save what couldn't be.
+pub fn App.look_here(mut a: App) needs { World } {
     if a.name.len() > 0 {
         let ours = if a.outline.rev == a.saved { a.seen() } else { write_note(a.outline.rows, a.format) }
         a.settle(move ours)
     }
     a.save_shelf()
+}
+
+/// The same for every note there is.
+pub fn App.look(mut a: App) needs { World } {
+    a.look_here()
     if a.scan() { a.find_mentions() }
     a.measure_pictures()
 }
@@ -488,7 +496,10 @@ fn App.take_turn(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Worl
         .PasteFiles(paths) => a.paste_files(paths)
         .Ready => return
         .Hush { told } => { if told == a.told && !a.failing { a.problem = "" }; return }
-        .Resize { w, h } => {
+        .Window { w, h, front } => {
+            // Coming back from another app is when there's most likely something new.
+            if front && !a.front { a.look() }
+            a.front = front
             let seen = a.sees_caret()
             a.w = w
             a.h = h
@@ -496,6 +507,7 @@ fn App.take_turn(mut a: App, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { Worl
             if seen { a.follow() }
         }
         .Look => a.look()
+        .LookHere => a.look_here()
     }
     if a.outline.rev != rev || a.outline.zoom != zoom { a.let_go() }
     if a.name == name && a.outline.rev != rev && a.outline.rev != a.saved { a.waiting += 1; cmds.after(std.time.millis(300), .Save) }

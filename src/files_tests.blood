@@ -151,3 +151,37 @@ test "links to notes and folders elsewhere work, and one that goes in circles is
         assert l.scan()? && l.notes[0].text == "- changed out there\n"
     }
 }
+
+/// Whether the count goes past `before` within a second and a half.
+fn hears(before: u64) -> bool needs { FileChanges, std.sys.Clock } {
+    for _ in 0..30u64 { if changes_so_far() > before { return true }; std.sys.Clock.sleep(std.time.millis(50)) }
+    false
+}
+
+test "macOS tells when another app changes a note, and not when we do" {
+    provide { std.sys.Host, MacFs, FileSaver, FileChanges } {
+        let dir = std.r#test.TempDir.new()?
+        defer dir.close()?
+        let here = dir.path()
+        let _ = sh(here, "mkdir Work .git")?
+        watch_folder(here)
+        std.sys.Clock.sleep(std.time.millis(300))
+        let start = changes_so_far()
+        save(dir.join("a.md")?, "ours")?
+        // Hidden files are none of our business.
+        let _ = sh(here, "echo x > .git/index; echo y > .DS_Store")?
+        assert !hears(start)
+        let _ = sh(here, "echo theirs > Work/b.md")?
+        assert hears(start)
+        // Another folder takes its place.
+        let other = std.r#test.TempDir.new()?
+        defer other.close()?
+        watch_folder(other.path())
+        std.sys.Clock.sleep(std.time.millis(300))
+        let then = changes_so_far()
+        let _ = sh(here, "echo more >> Work/b.md")?
+        assert !hears(then)
+        let _ = sh(other.path(), "echo c > c.md")?
+        assert hears(then)
+    }
+}

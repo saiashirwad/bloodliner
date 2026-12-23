@@ -1,15 +1,22 @@
 /// What macOS has to do for us with files: saving one so that it stays the same file, spelling names
-/// the way you type them, and taking the files you drop on the window.
+/// the way you type them, telling when another app changes one, and taking the files you drop on the
+/// window.
 ///
 /// `provide` puts `MacFs` on top of the ordinary disk. Then every `std.sys.Fs.write` keeps the file's
 /// tags, comments, dates and permissions, and nothing that saves has to know. Tests leave it out and
 /// use `std.sys.MemFs`, or put it on top of the real disk like the app does.
 namespace bloodliner
 
-/// These two are `native/files.m`. The first works from any thread, and drops only on the main one.
+/// These are all `native/files.m`. The first works from any thread, and drops only on the main one.
 pub shareable extern service FileSaver {
     fn save(path: [u8], bytes: [u8]) -> i32 = "bloodliner_file_save"
     fn compose(name: [u8], mut out: [u8]) -> u64 = "bloodliner_file_compose"
+}
+
+pub extern service FileChanges {
+    fn watch(folder: [u8]) = "bloodliner_file_watch"
+    fn wake() -> i32 = "bloodliner_file_change_wake"
+    fn count() -> u64 = "bloodliner_file_changes"
 }
 
 pub extern service FileDrops {
@@ -56,6 +63,16 @@ fn composed(name: str) -> str needs { FileSaver } {
     out.truncate(size)
     if size == 0 { name.clone() } else { std.text.from_utf8(out) ?? name.clone() }
 }
+
+/// Starts watching a folder for what other apps change in it, and stops watching the one before it.
+/// On some disks, such as a server's, macOS can't tell. Those still have to be looked at now and then.
+pub fn watch_folder(folder: str) needs { FileChanges } { let path = std.bytes.of_str(folder); FileChanges.watch(path.view_of()) }
+
+/// Can be read from when something has changed. Give it to `Shell.fd`, so the window wakes up for it.
+pub fn change_woken() -> i32 needs { FileChanges } { FileChanges.wake() }
+
+/// How often something has changed so far. If it's more than before you last looked, look again.
+pub fn changes_so_far() -> u64 needs { FileChanges } { FileChanges.count() }
 
 /// Files dropped on the window, and where, from its top left corner.
 @derive(Eq, Show)

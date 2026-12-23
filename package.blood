@@ -9,7 +9,7 @@ Package {
         macos: Link {
             c_sources: ["native/pictures.m", "native/files.m"]
             c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
-            frameworks: ["Foundation", "ImageIO", "CoreGraphics", "Accelerate", "AppKit"]
+            frameworks: ["Foundation", "ImageIO", "CoreGraphics", "Accelerate", "AppKit", "CoreServices"]
         }
     }
     test_deps: [Dep { name: "verify", source: .Blood }]

@@ -385,7 +385,7 @@ fn Bench.anything(mut b: Bench, mut w: Words, mut random: std.Tape) -> (str, boo
         21 => {
             let (w1, h1) = (520.0 + random.pick(800).to_f32(), 360.0 + random.pick(600).to_f32())
             b.scene.input_with(mut b.stage, .Resize { width: w1, height: h1 }, paint_stage, queue)
-            b.give(.Resize { w: w1, h: h1 })
+            b.give(.Window { w: w1, h: h1, front: true })
             ("resize $w1 $h1", false)
         }
         23 => {
@@ -930,10 +930,10 @@ test "the caret stays in sight when the window gets smaller, unless you've scrol
         put("Plan", "- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n- a\n")?
         let b = Bench.open("Plan")?
         for _ in 0..19u64 { b.key(.Down) }
-        b.give(.Resize { w: 600.0, h: 400.0 })
+        b.give(.Window { w: 600.0, h: 400.0, front: true })
         assert b.stage.app.sees_caret()
         b.give(.Wheel { dy: -5000.0 })
-        b.give(.Resize { w: 600.0, h: 380.0 })
+        b.give(.Window { w: 600.0, h: 380.0, front: true })
         assert b.stage.app.scroll == 0.0
     }
 }

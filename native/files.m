@@ -1,6 +1,8 @@
-// Two things only macOS can do for us: saving a file so it stays the same file to Finder, and taking
-// files that are dropped on the window. `src/files.blood` is the only caller.
+// What only macOS can do for us: saving a file so it stays the same file to Finder, telling when
+// another app changes one, and taking files that are dropped on the window. `src/files.blood` is the
+// only caller.
 #import <AppKit/AppKit.h>
+#import <CoreServices/CoreServices.h>
 #import <copyfile.h>
 #import <errno.h>
 #import <fcntl.h>
@@ -124,6 +126,74 @@ uint64_t bloodliner_file_compose(const uint8_t *name, size_t name_len, uint8_t *
     }
 }
 
+// A pipe wakes the window up from another thread, or from in between its turns.
+static void open_pipe(int ends[2]) {
+    if (ends[0] >= 0 || pipe(ends) != 0) return;
+    for (int i = 0; i < 2; i++) {
+        fcntl(ends[i], F_SETFL, O_NONBLOCK);
+        fcntl(ends[i], F_SETFD, FD_CLOEXEC);
+    }
+}
+
+static void empty_pipe(int ends[2]) {
+    char bytes[64];
+    while (read(ends[0], bytes, sizeof bytes) > 0) {}
+}
+
+// Watching
+
+static FSEventStreamRef watching;
+static _Atomic uint64_t changes;
+static int change_ends[2] = { -1, -1 };
+
+// `start` is where a path goes on after the folder we watch.
+static void something_changed(ConstFSEventStreamRef stream, void *start, size_t count, void *paths, const FSEventStreamEventFlags *flags, const FSEventStreamEventId *ids) {
+    (void)stream, (void)flags, (void)ids;
+    for (size_t i = 0; i < count; i++) {
+        const char *path = ((const char **)paths)[i];
+        const char *inside = strlen(path) > (size_t)start ? path + (size_t)start : "";
+        // Finder and Git write hidden files all the time, and they're never notes.
+        if (strstr(inside, "/.") || strstr(inside, "/node_modules")) continue;
+        atomic_fetch_add(&changes, 1);
+        (void)!write(change_ends[1], "", 1);
+        return;
+    }
+}
+
+// Watches a folder and everything in it, and no longer the folder before it. What this app changes
+// itself doesn't count.
+void bloodliner_file_watch(const uint8_t *path, size_t path_len) {
+    open_pipe(change_ends);
+    if (watching) {
+        FSEventStreamStop(watching);
+        FSEventStreamInvalidate(watching);
+        FSEventStreamRelease(watching);
+        watching = NULL;
+    }
+    @autoreleasepool {
+        NSString *folder = [[NSString alloc] initWithBytes:path length:path_len encoding:NSUTF8StringEncoding];
+        // It tells us real paths, so any links on the way there have to be followed.
+        char *real = folder ? realpath(folder.fileSystemRepresentation, NULL) : NULL;
+        if (!real) return;
+        FSEventStreamContext about = { .info = (void *)strlen(real) };
+        FSEventStreamCreateFlags how = kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagIgnoreSelf | kFSEventStreamCreateFlagFileEvents;
+        watching = FSEventStreamCreate(NULL, something_changed, &about, (__bridge CFArrayRef)@[ @(real) ], kFSEventStreamEventIdSinceNow, 0.2, how);
+        free(real);
+        if (!watching) return;
+        FSEventStreamSetDispatchQueue(watching, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+        FSEventStreamStart(watching);
+    }
+}
+
+// Can be read from as soon as something has changed.
+int32_t bloodliner_file_change_wake(void) { open_pipe(change_ends); return change_ends[0]; }
+
+// How often something has changed since the app started.
+uint64_t bloodliner_file_changes(void) {
+    if (change_ends[0] >= 0) empty_pipe(change_ends);
+    return atomic_load(&changes);
+}
+
 // Dropping
 
 // The UI kit doesn't pass on dropped files, but macOS lets any view in a window take them. So ours
@@ -143,13 +213,8 @@ static NSMutableArray<BloodlinerDrop *> *drops;
 static int drop_ends[2] = { -1, -1 };
 
 static void open_drops(void) {
-    if (drops) return;
-    drops = [NSMutableArray new];
-    if (pipe(drop_ends) != 0) return;
-    for (int i = 0; i < 2; i++) {
-        fcntl(drop_ends[i], F_SETFL, O_NONBLOCK);
-        fcntl(drop_ends[i], F_SETFD, FD_CLOEXEC);
-    }
+    if (!drops) drops = [NSMutableArray new];
+    open_pipe(drop_ends);
 }
 
 static NSArray<NSURL *> *files_on(NSPasteboard *board) {
@@ -214,10 +279,9 @@ int32_t bloodliner_file_drop_wake(void) { open_drops(); return drop_ends[0]; }
 // How many bytes the paths of the next drop take up. 0 means nothing was dropped.
 uint64_t bloodliner_file_drop_size(void) {
     if (!pthread_main_np()) return 0;
-    char bytes[64];
     open_drops();
     @autoreleasepool { lie_in_wait(); }
-    while (read(drop_ends[0], bytes, sizeof bytes) > 0) {}
+    empty_pipe(drop_ends);
     return drops.firstObject.paths.length;
 }
 

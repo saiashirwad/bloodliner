@@ -1,14 +1,15 @@
 /// The Mac app: the window, the clipboard, and where your notes are.
 namespace bloodliner
 
-pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host, MacFs, FileSaver, FileDrops, Trash.Mac, ui.desktop.DesktopSys, ui.desktop.Host.Live, PictureReader } { run() } }
+pub fn main() -> u8 { provide { ui.WindowHost, std.sys.Host, MacFs, FileSaver, FileChanges, FileDrops, Trash.Mac, ui.desktop.DesktopSys, ui.desktop.Host.Live, PictureReader } { run() } }
 
-/// Where the app keeps the little it has to remember: which folder, and which note was open.
+/// Where the app keeps the little it has to remember: where your notes are, which one was open, and
+/// which folders were folded, each on a line of its own.
 fn memory_file() -> str needs { std.sys.Env } { "${home()}/Library/Application Support/Bloodliner/last" }
 
 fn home() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") ?? "/tmp" }
 
-fn run() -> u8 needs { ui.WindowHost, World, FileDrops, std.sys.Env, std.sys.Stdio } {
+fn run() -> u8 needs { ui.WindowHost, World, FileChanges, FileDrops, std.sys.Env, std.sys.Stdio } {
     let memory = memory_file()
     let last = split_lines((try std.sys.Fs.read_text(memory)).ok() ?? "")
     let args = std.os.args()
@@ -29,21 +30,30 @@ fn run() -> u8 needs { ui.WindowHost, World, FileDrops, std.sys.Env, std.sys.Std
     let started = false
     let ready = woken()
     let landed = drop_woken()
+    let changed = change_woken()
+    // The folder that's being watched, and how many changes there had been when we last looked in it.
+    let watched = ""
+    let seen = 0u64
     // The first turn would fall asleep before the first picture starts loading.
     r.wake_now()
     while r.next(
         mut app,
         { a, mut sh =>
             sh.window_with(ui.app.MAIN, if a.name.len() > 0 { title_of(a.name).to_owned() } else { "Bloodliner" }, spec)
-            sh.on_change { info => .Resize { w: info.w, h: info.h } }
-            sh.every("look", std.time.millis(2000), .Look)
+            sh.on_change { info => .Window { w: info.w, h: info.h, front: info.focused } }
+            // macOS tells when something in the folder changes, but not on every kind of disk.
+            sh.every("note", std.time.millis(2000), .LookHere)
+            sh.every("folder", std.time.millis(60000), .Look)
+            sh.fd(changed, .Ready)
             sh.fd(ready, .Ready)
             sh.fd(landed, .Ready)
         },
         { _, a, mut v => draw(a, mut v) },
         { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) },
     ) {
-        if !started { started = true; let _ = r.send(mut app, ui.app.MAIN, .Look) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) } }
+        if app.library.root != watched { watched = app.library.root.clone(); watch_folder(watched) }
+        let count = changes_so_far()
+        if !started || count != seen { started = true; seen = count; let _ = r.send(mut app, ui.app.MAIN, .Look) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) } }
         if app.outline.rev != measured || app.name != shown { measured = app.outline.rev; measure(mut r, mut app) }
         if app.name != shown { shown = app.name.clone(); if !once(args, app, root) { remember(memory, app) } }
         do_errand(mut r, mut app)
