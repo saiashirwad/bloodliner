@@ -431,8 +431,9 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
     forget(mut a.forward, name, folder)
     forget(mut a.recent, name, folder)
     a.shelf.retain { s => s.name != name && !(folder && is_in(s.name, name)) }
-    if a.name != name && !(folder && is_in(a.name, name)) { a.find_mentions(); return }
+    if a.name != name && !(folder && is_in(a.name, name)) { a.problem = "“${title_of(name)}” is in the Trash."; a.find_mentions(); return }
     let next = if a.recent.len() > 0 { a.recent[a.recent.len() - 1].clone() } else if a.library.notes.len() > 0 { a.library.notes[0].name.clone() } else { "Untitled" }
+    a.problem = "“${title_of(name)}” is in the Trash."
     // It's gone, so there's nothing to keep of it.
     a.name = ""
     a.outline = Outline {}
