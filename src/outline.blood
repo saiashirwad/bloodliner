@@ -426,7 +426,10 @@ pub fn Outline.delete(mut o: Outline) {
     if first < top { return }
     o.remember()
     let to = o.above(first) ?? 0
-    for _ in first..end { let _ = o.rows.try_remove(first) }
+    // To the bottom and off: taking rows out one by one is slow when there are thousands.
+    let rest = o.rows.len() - (end - first)
+    o.swap(first, end, o.rows.len())
+    o.rows.truncate(rest)
     if o.rows.len() == 0 { o.insert(0, 0, "") }
     o.go_end(to)
 }
@@ -600,14 +603,12 @@ pub fn Outline.paste(mut o: Outline, move new: Vec<Row>) {
         to = here
     }
     let count = new.len()
-    let k = to
+    let bottom = o.rows.len()
     for r in new {
-        o.insert(k, depth + r.depth, r.text.clone())
-        o.rows[k].task = r.task
-        o.rows[k].folded = r.folded
-        o.rows[k].mark = r.mark
-        k += 1
+        o.rows.push(Row { id: o.next_id, depth: depth + r.depth, text: r.text.clone(), mark: r.mark, task: r.task, folded: r.folded })
+        o.next_id += 1
     }
+    o.swap(to, bottom, bottom + count)
     let last = to
     for i in o.visible() { if i >= to && i < to + count { last = i } }
     o.select(to, last)
