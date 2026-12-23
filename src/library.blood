@@ -177,9 +177,16 @@ pub fn links_in(text: str) -> Vec<Pointer> {
     out
 }
 
+/// Whether a line starts or ends a block of code, on its own or after a bullet or number.
 pub fn is_fence(line: str) -> bool {
     let body = line.trim_start()
-    body.starts_with("```") || body.starts_with("~~~") || body.starts_with("- ```")
+    let (mark, size) = mark_of(body)
+    if !(mark is .Plain) && size < body.len() { body = body[size..].trim_start() }
+    if body.starts_with("~~~") { return true }
+    let ticks: u64 = 0
+    while ticks < body.len() && body.byte(ticks) == '`' { ticks += 1 }
+    // With more after the code, as in ```this```, it's only code inside a line.
+    ticks >= 3 && !body[ticks..].contains("`")
 }
 
 /// Lines in other notes that link to this one.

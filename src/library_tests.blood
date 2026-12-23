@@ -180,3 +180,8 @@ test "links to names with brackets in them still lead there after a move" {
         assert next.notes[home].links.len() == 1 && next.resolve(next.notes[home].links[0].to, "Home") == next.find(name)
     }
 }
+
+test "code on one line doesn't hide the links below it" {
+    assert links_in("```code```\n[[Plan]]\n").len() == 1
+    assert links_in("* ```\n  [[Plan]]\n  ```\n[[A]]\n1. ```\n[[B]]\n```\n").len() == 1
+}
