@@ -273,7 +273,7 @@ pub fn App.look(mut a: App) needs { World } {
 fn App.scan(mut a: App) -> bool needs { World } {
     let mine = a.name.clone()
     a.missing = a.seen()
-    try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: $kind"; false } }
+    try { a.library.scan(mine)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Can't read ${a.library.root}: ${why(kind)}"; false } }
 }
 
 /// Looks up what links here again, and makes room for it on the page.
@@ -326,11 +326,24 @@ fn App.free_name(a: App, name: str) -> str needs { World } {
 fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
     let new = a.library.find(name) is .None
     try { a.library.save(name, text)? }
-    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: $kind"; a.failing = true; return false } }
+    catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save “${title_of(name)}”: ${why(kind)}"; a.failing = true; return false } }
     if a.failing { a.failing = false; a.problem = "" }
     // Links that led nowhere may lead here now.
     if new { a.find_mentions() }
     true
+}
+
+/// What went wrong with a file, the way you'd say it.
+pub fn why(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "it isn't there any more"
+        .Denied => "it's locked, or you don't have permission"
+        .Exists => "there's already something with that name"
+        .Other { code: 28 } | .Other { code: 69 } => "the disk is full"
+        .Other { code: 30 } => "the disk can only be read"
+        .Other { code: 63 } => "the name is too long"
+        _ => kind.message()
+    }
 }
 
 /// Shows a newer version of the open note. Undo brings the old one back.
@@ -380,14 +393,13 @@ fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
     let taken = if folder { a.library.folders.contains(to) } else { !same && !(a.library.read(to) is .Gone) }
     if taken { a.problem = "There's already something called “${title_of(to)}” there."; return }
     if !folder && a.library.find(from) is .None { a.name = to.clone(); a.sidebar.show(to); return }
-    try { a.library.rename(from, to, folder)?; a.problem = "" } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't rename “${title_of(from)}”: $kind"; return } }
+    try { a.library.rename(from, to, folder)?; a.problem = "" } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't rename “${title_of(from)}”: ${why(kind)}"; return } }
     if folder { a.sidebar.renamed(from, to) }
     rename_in(mut a.back, from, to, folder)
     rename_in(mut a.forward, from, to, folder)
     rename_in(mut a.recent, from, to, folder)
     for s in mut a.shelf { if new_name(s.name, from, to, folder) is .Some(new) { s.name = move new } }
     if new_name(a.name, from, to, folder) is .Some(new) { a.name = move new }
-    // Which folders there are may have changed too.
     let _ = a.scan()
     // This note may have linked to it.
     let text = a.seen()
@@ -411,7 +423,7 @@ fn App.delete(mut a: App, name: str, folder: bool) needs { World } {
     for s in a.shelf { if s.unsaved() { stuck.push(s.name.clone()) } }
     for n in stuck { if n == name && !folder || folder && is_in(n, name) { return } }
     if a.library.find(name) is .Some(_) || folder {
-        try { a.library.delete(name, folder)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't delete “${title_of(name)}”: $kind"; return } }
+        try { a.library.delete(name, folder)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't delete “${title_of(name)}”: ${why(kind)}"; return } }
     }
     forget(mut a.back, name, folder)
     forget(mut a.forward, name, folder)
@@ -510,7 +522,7 @@ fn App.box_act(mut a: App, act: PaletteAct) needs { World } {
         .Run(command) => a.run(command)
         .Open { name, line } => { a.open(name); if line is .Some(n) { a.go_to_line(n) } }
         .Create(name) => a.open(name)
-        .CreateFolder(name) => try { a.library.add_folder(name)? } catch { std.sys.IoError { kind, .. } => a.problem = "Couldn't make that folder: $kind" }
+        .CreateFolder(name) => try { a.library.add_folder(name)? } catch { std.sys.IoError { kind, .. } => a.problem = "Couldn't make that folder: ${why(kind)}" }
         .Rename { from, to, folder } => a.rename(from, to, folder)
         .Language { name } => { let i = a.outline.at; a.outline.set_language(i, name); a.sync() }
     }
@@ -913,7 +925,7 @@ fn App.paste(mut a: App, from: str) {
 /// A pasted picture is saved next to the note, and goes in a row of its own unless you're on an
 /// empty one.
 fn App.paste_picture(mut a: App, png: Vec<u8>) needs { World } {
-    let link = try { save_picture(a.library.root, a.name, png.view_of())? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save the picture: $kind"; return } }
+    let link = try { save_picture(a.library.root, a.name, png.view_of())? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't save the picture: ${why(kind)}"; return } }
     a.put_in([link])
 }
 
@@ -922,7 +934,7 @@ fn App.paste_files(mut a: App, paths: Vec<str>) needs { World } {
     let links: Vec<str> = []
     for path in paths {
         if !is_picture(path) { links.push("[${std.text.replace(leaf(path), "]", "")}](${file_link(path)})"); continue }
-        links.push(try { copy_picture(a.library.root, a.name, path)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't copy ${leaf(path)}: $kind"; continue } })
+        links.push(try { copy_picture(a.library.root, a.name, path)? } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't copy ${leaf(path)}: ${why(kind)}"; continue } })
     }
     if links.len() > 0 { a.put_in(links) }
 }

@@ -18,7 +18,7 @@ fn run() -> u8 needs { ui.WindowHost, World, FileDrops, std.sys.Env, std.sys.Std
     try {
         if args.len() == 0 && !std.sys.Fs.exists(root)? { write_welcome(root)? }
         app.open_library(root, note)?
-    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Can't open $root: $kind"); return 1 } }
+    } catch { std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("Can't open $root: ${why(kind)}"); return 1 } }
 
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
@@ -111,7 +111,7 @@ fn do_errand(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.Wind
             let options = ui.desktop.OpenFileOptions { title: .Some("Where are your notes?"), prompt: .Some("Open"), can_choose_files: false, can_choose_directories: true }
             let picked = try { ui.desktop.open_files(options)? } catch { _ => .None }
             if picked is .Some(paths) && paths.len() > 0 {
-                try { a.open_library(paths[0], "")? } catch { std.sys.IoError { kind, .. } => a.problem = "Can't open that folder: $kind" }
+                try { a.open_library(paths[0], "")? } catch { std.sys.IoError { kind, .. } => a.problem = "Can't open that folder: ${why(kind)}" }
                 r.wake_now()
             }
         }

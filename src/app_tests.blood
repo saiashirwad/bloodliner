@@ -1290,3 +1290,8 @@ test "a link to a note opens it, even next to a folder with its name" {
         assert b.stage.app.name == "Plan"
     }
 }
+
+test "what went wrong is said in words" {
+    assert why(.Other { code: 28 }) == "the disk is full"
+    for kind in [std.sys.IoKind.NotFound, .Denied, .Exists, .IsDir, .Other { code: 30 }, .Other { code: 5 }] { let words = why(kind); assert words.len() > 3 && !words.contains("code") && !words.contains("_") }
+}
