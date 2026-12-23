@@ -220,17 +220,37 @@ fn bare(line: str) -> str {
     out.trim()
 }
 
+/// Something to look for, capitals or not.
+struct Wanted { low: str = "", plain: str = "" }
+
+fn wanted(what: str) -> Wanted {
+    let w = Wanted {}
+    let run: str = ""
+    for i in 0..what.len() {
+        if what.byte(i) < 0x80 { run.push_byte(what.byte(i)) } else { w.low = std.text.lower(what); run = "" }
+        if run.len() > w.plain.len() { w.plain = run.clone() }
+    }
+    w
+}
+
+fn Wanted.is_in(w: Wanted, text: str) -> bool {
+    // Letters like É take longer to compare, so first see if the plainest part is there at all.
+    if (try std.text.find_fold_from(text, w.plain, 0)).ok() is .None { return false }
+    w.low.is_empty() || std.text.lower(text).contains(w.low)
+}
+
 /// Lines with `what` in them, capitals or not.
 pub fn Library.search(l: Library, what: str, limit: u64) -> Vec<Place> {
     let out: Vec<Place> = []
     if what.trim().len() == 0 { return out }
+    let w = wanted(what)
     for e in l.notes {
         // Most notes don't have it at all, so ask the whole text before going line by line.
-        if (try std.text.find_fold_from(e.text, what, 0)).ok() is .None { continue }
+        if !w.is_in(e.text) { continue }
         let n: u64 = 0
         for line in split_lines(e.text) {
-            if (try std.text.find_fold_from(line, what, 0)).ok() is .Some(_) { out.push(Place { name: e.name.clone(), line: n, text: bare(line) }) }
-            if out.len() == limit { return out }
+            if w.is_in(line) { out.push(Place { name: e.name.clone(), line: n, text: bare(line) }) }
+            if out.len() >= limit { return out }
             n += 1
         }
     }

@@ -216,3 +216,9 @@ test "renaming keeps what another app has written since the last look" {
         assert std.sys.Fs.read_text("/n/Home.md")? == "- see [[Ideas]]\n- added elsewhere\n"
     }
 }
+
+test "search finds letters with accents, capitals or not" {
+    let l = Library { root: "/n" }
+    l.put("A", "- ÉCOLE\n- école\n- ecole\n", Stamp {})
+    assert l.search("école", 9).len() == 2 && l.search("ÉCOLE", 9).len() == 2 && l.search("É", 1).len() == 1
+}
