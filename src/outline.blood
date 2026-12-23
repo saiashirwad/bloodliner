@@ -45,7 +45,43 @@ pub fn Row.plain(r: Row) -> bool { r.mark is .Plain }
 /// How deep the next row can be: inside this one, or next to it if nothing can go inside.
 pub fn Row.holds(r: Row) -> u64 { if r.plain() { r.depth } else { r.depth + 1 } }
 
-struct Snapshot { rows: Vec<Row>, at: u64, caret: u64, from: Option<u64>, zoom: Option<u64> }
+/// How the outline was at one step. Only the newest step holds every row. One with a newer step on
+/// top of it holds just the rows that step doesn't have: the first `above` and last `below` rows are
+/// the same in both. Without that, 200 steps of a long note are 200 copies of it.
+struct Snapshot { rows: Vec<Row>, at: u64, caret: u64, from: Option<u64>, zoom: Option<u64>, above: u64 = 0, below: u64 = 0 }
+
+/// Puts a step on top of the others.
+fn stack(mut steps: Vec<Snapshot>, move new: Snapshot) {
+    let n = steps.len()
+    if n > 0 {
+        let (old, size) = (steps[n - 1].rows.len(), new.rows.len())
+        let most = std.num.min(old, size)
+        let above: u64 = 0
+        while above < most && steps[n - 1].rows[above] == new.rows[above] { above += 1 }
+        let below: u64 = 0
+        while below < most - above && steps[n - 1].rows[old - below - 1] == new.rows[size - below - 1] { below += 1 }
+        let rest = steps[n - 1].rows.slice(above, old - below)
+        steps[n - 1].rows = move rest
+        steps[n - 1].above = above
+        steps[n - 1].below = below
+    }
+    steps.push(move new)
+}
+
+/// Takes the top step off, and gives the one under it all of its rows again.
+fn unstack(mut steps: Vec<Snapshot>) -> Option<Snapshot> {
+    let .Some(top) = steps.try_pop() else { return .None }
+    let n = steps.len()
+    if n > 0 {
+        let rows = top.rows.slice(0, steps[n - 1].above)
+        rows.append_cloned(steps[n - 1].rows)
+        rows.append_move(top.rows.slice(top.rows.len() - steps[n - 1].below, top.rows.len()))
+        steps[n - 1].rows = move rows
+        steps[n - 1].above = 0
+        steps[n - 1].below = 0
+    }
+    .Some(move top)
+}
 
 /// Rows in reading order. Three things always hold: there is at least one row, the first row has
 /// depth 0, and every row fits after the one above it, so it's at most one level deeper.
@@ -280,7 +316,7 @@ fn Outline.snapshot(o: Outline) -> Snapshot {
 
 /// Call before every change.
 fn Outline.remember(mut o: Outline) {
-    o.past.push(o.snapshot())
+    stack(mut o.past, o.snapshot())
     if o.past.len() > MAX_UNDO { let _ = o.past.try_remove(0) }
     o.future.clear()
     o.typing = false
@@ -292,17 +328,17 @@ fn Outline.restore(mut o: Outline, move s: Snapshot) {
     o.caret = s.caret
     o.from = s.from
     o.zoom = s.zoom
-    o.rows = s.rows.clone()
+    o.rows = move s.rows
     o.typing = false
     o.rev += 1
 }
 
 pub fn Outline.undo(mut o: Outline) {
-    if (try o.past.pop()).ok() is .Some(s) { o.future.push(o.snapshot()); o.restore(move s) }
+    if unstack(mut o.past) is .Some(s) { stack(mut o.future, o.snapshot()); o.restore(move s) }
 }
 
 pub fn Outline.redo(mut o: Outline) {
-    if (try o.future.pop()).ok() is .Some(s) { o.past.push(o.snapshot()); o.restore(move s) }
+    if unstack(mut o.future) is .Some(s) { stack(mut o.past, o.snapshot()); o.restore(move s) }
 }
 
 // Editing one row

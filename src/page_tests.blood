@@ -185,3 +185,36 @@ test "notes you left keep what they say and their latest steps, within the limit
     }
     assert held <= most
 }
+
+test "undo and redo go through exactly the states there were" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let (o, _) = some_page(mut random)
+    // The states to go back to, and forward to, kept whole.
+    let back: Vec<Outline> = []
+    let ahead: Vec<Outline> = []
+    for _ in 0..60u64 {
+        let was = o.clone()
+        let steps = o.past.len()
+        let act = random.pick(4)
+        if act == 0 && back.len() > 0 {
+            o.undo()
+            let want = back.pop()?
+            assert o.rows == want.rows && o.at == want.at && o.caret == want.caret && o.zoom == want.zoom && o.from == want.from
+            ahead.push(move was)
+        } else if act == 1 && ahead.len() > 0 {
+            o.redo()
+            let want = ahead.pop()?
+            assert o.rows == want.rows && o.at == want.at && o.caret == want.caret && o.zoom == want.zoom && o.from == want.from
+            back.push(move was)
+        } else if act > 1 {
+            // One command makes one step at most.
+            let was = o.clone()
+            match random.pick(9) {
+                0 => o.split(), 1 => o.indent(), 2 => o.outdent(), 3 => o.shove(random.bool()), 4 => o.delete(), 5 => o.join(), 6 => { let i = o.at; o.toggle_fold(i) }
+                7 => { let shown = o.visible(); let i = shown[random.pick(shown.len())]; o.go(i, 0) }
+                _ => { let text = PASSAGES[random.pick(14)].clone(); if !o.selecting() { o.type_text(move text, 0, true) } }
+            }
+            if o.past.len() > steps { back.push(move was); ahead.clear() }
+        }
+    }
+}
