@@ -8,7 +8,7 @@ fn memory_file() -> str needs { std.sys.Env } { "${home()}/Library/Application S
 
 fn home() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty("HOME") ?? "/tmp" }
 
-fn run() -> u8 needs { ui.WindowHost, World, std.sys.Env, std.sys.Stdio } {
+fn run() -> u8 needs { ui.WindowHost, World, FileDrops, std.sys.Env, std.sys.Stdio } {
     let memory = memory_file()
     let last = split_lines((try std.sys.Fs.read_text(memory)).ok() ?? "")
     let args = std.os.args()
@@ -28,6 +28,7 @@ fn run() -> u8 needs { ui.WindowHost, World, std.sys.Env, std.sys.Stdio } {
     let shown = ""
     let started = false
     let ready = woken()
+    let landed = drop_woken()
     // The first turn would fall asleep before the first picture starts loading.
     r.wake_now()
     while r.next(
@@ -37,6 +38,7 @@ fn run() -> u8 needs { ui.WindowHost, World, std.sys.Env, std.sys.Stdio } {
             sh.on_change { info => .Resize { w: info.w, h: info.h } }
             sh.every("look", std.time.millis(2000), .Look)
             sh.fd(ready, .Ready)
+            sh.fd(landed, .Ready)
         },
         { _, a, mut v => draw(a, mut v) },
         { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) },
@@ -45,6 +47,7 @@ fn run() -> u8 needs { ui.WindowHost, World, std.sys.Env, std.sys.Stdio } {
         if app.outline.rev != measured || app.name != shown { measured = app.outline.rev; measure(mut r, mut app) }
         if app.name != shown { shown = app.name.clone(); remember(memory, app) }
         do_errand(mut r, mut app)
+        take_drops(mut r, mut app)
         load_pictures(mut r, mut app)
         let cursor = app.cursor()
         let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.set_cursor(cursor) }
@@ -82,6 +85,13 @@ fn load_pictures(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.
     let changed = false
     let _ = r.with_window(ui.app.MAIN) { mut w => changed = a.pictures.load(near, now, mut w) }
     if changed { a.lay_out(); r.invalidate(ui.app.MAIN); r.wake_now() }
+}
+
+/// Files dropped on the window go into the note, like ones you paste.
+fn take_drops(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.WindowHost, World, FileDrops } {
+    while dropped() is .Some(d) {
+        let _ = r.send(mut a, ui.app.MAIN, .PasteFiles { paths: d.paths.clone() }) { mut a, move msg, mut cmds => on(mut a, move msg, mut cmds) }
+    }
 }
 
 fn do_errand(mut r: ui.app.Runner<ui.app.Main, Msg>, mut a: App) needs { ui.WindowHost, World } {
