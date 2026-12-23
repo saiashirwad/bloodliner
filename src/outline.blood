@@ -536,8 +536,9 @@ pub fn Outline.autoformat(mut o: Outline) {
     o.caret = 0
 }
 
-/// Clicking a checkbox.
+/// Clicking a checkbox. Plain text doesn't have one.
 pub fn Outline.check(mut o: Outline, i: u64) {
+    if o.rows[i].plain() { return }
     o.remember()
     o.rows[i].task = if o.rows[i].task is .Done { .Todo } else { .Done }
 }
