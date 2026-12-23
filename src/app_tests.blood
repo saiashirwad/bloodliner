@@ -1306,3 +1306,14 @@ test "the keys that open the palette close it" {
         assert b.stage.app.palette is .None && b.scene.focused() == field_id()
     }
 }
+
+test "typing with rows selected goes on in the row" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- one\n- two\n")?
+        let b = Bench.open("Plan")?
+        b.key(.Escape); b.key(.Down, ui.Mods { shift: true })
+        b.say("!")
+        b.key(.Backspace); b.key(.Backspace)
+        assert b.rows() == "- one\n- tw\n"
+    }
+}

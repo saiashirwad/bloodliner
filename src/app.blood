@@ -851,9 +851,16 @@ fn host_key(key: ui.KeyIn, mods: ui.Mods) -> ui.engine.HostEvent {
 }
 
 fn App.type_change(mut a: App, change: ui.FieldChange) needs { World } {
-    if a.outline.selecting() { return }
     let was = a.field.value.clone()
-    let _ = a.field.apply_change(change)
+    // With rows selected, typing goes on at the end of the row. If it did nothing, Backspace would be next,
+    // and that deletes them.
+    if a.outline.selecting() {
+        if change.text.trim().is_empty() { return }
+        a.outline.toggle_select()
+        a.sync()
+        was = a.field.value.clone()
+        let _ = a.field.commit(change.text, change.time_ns)
+    } else { let _ = a.field.apply_change(change) }
     a.take_text(was, change.text == " ")
     if change.text == " " && a.field.value != was {
         let before = a.outline.rev
