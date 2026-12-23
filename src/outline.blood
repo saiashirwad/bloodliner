@@ -177,7 +177,6 @@ pub fn Outline.pick(mut o: Outline, id: u64) {
     if !o.visible().contains(i) {
         if o.page() is .Some(p) && (i < p || i >= o.end_of(p)) { o.zoom = .None }
         o.reveal(i)
-        o.rev += 1
     }
     o.go_end(i)
 }
@@ -672,7 +671,10 @@ fn Outline.shift(mut o: Outline, from: u64, to: u64, deeper: bool) {
 /// Opens every folded row that row `i` is inside.
 fn Outline.reveal(mut o: Outline, i: u64) {
     let up = o.parent_of(i)
-    while up is .Some(k) { o.rows[k].folded = false; up = o.parent_of(k) }
+    while up is .Some(k) {
+        if o.rows[k].folded { o.rows[k].folded = false; o.rev += 1 }
+        up = o.parent_of(k)
+    }
 }
 
 /// Swaps two neighbouring blocks, `[a, b)` and `[b, c)`: flipping each, then both together, puts

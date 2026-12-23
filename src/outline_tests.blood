@@ -53,3 +53,11 @@ test "writing between the rows of a list doesn't change their numbers" {
     p.type_text("", 0, true)
     assert p.markdown() == "1. a\n\n1. b\n2. c\n"
 }
+
+test "rows that zooming out unfolds are saved unfolded" {
+    let o = Outline.from_markdown("- a\n  collapsed:: true\n  - b\n")
+    o.zoom_to(.Some(1))
+    let rev = o.rev
+    o.zoom_out()
+    assert !o.rows[0].folded && o.rev > rev
+}
