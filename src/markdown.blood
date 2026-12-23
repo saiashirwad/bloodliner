@@ -255,12 +255,13 @@ fn find_lists(mut rows: Vec<Row>) {
 @derive(Copy)
 struct List { first: u64, last: u64, step: Option<u64> = .None }
 
-/// Which row line `line` of a note is.
+/// Which row line `line` of a note is. A fold line belongs to the row above it, and past the end
+/// it's the last row.
 pub fn row_of_line(text: str, line: u64) -> u64 {
     let at: u64 = 0
     let n: u64 = 0
-    while n < line && at < text.len() { if text.byte(at) == '\n' { n += 1 }; at += 1 }
-    read_note(text[0..at]).rows.len()
+    while n <= line && at < text.len() { if text.byte(at) == '\n' { n += 1 }; at += 1 }
+    std.num.max(read_note(text[0..at]).rows.len(), 1) - 1
 }
 
 pub fn Outline.from_markdown(text: str) -> Outline {

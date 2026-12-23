@@ -144,3 +144,9 @@ test "text pasted from elsewhere keeps the dots in its sentences" {
     let rows = rows_from_text("• one\n  • two • three\nfour • five\n")
     assert [r.text.clone() for r in rows] == ["one", "two • three", "four • five"] && rows[1].depth == 1
 }
+
+test "a line in a file leads to its row" {
+    let text = "- a\n  collapsed:: true\n  - b\n"
+    assert [row_of_line(text, n) for n in 0..5u64] == [0, 0, 1, 1, 1]
+    assert row_of_line("- a\r\n- b", 1) == 1 && row_of_line("", 0) == 0
+}
