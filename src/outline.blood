@@ -627,7 +627,8 @@ fn Outline.set_fold(mut o: Outline, i: u64, folded: bool) {
     if !o.has_children(i) || o.rows[i].folded == folded { return }
     o.rows[i].folded = folded
     o.rev += 1
-    if !folded || (o.page() is .Some(p) && p == i) { return }
+    // The page shows what's inside it, whether it or a row it's in is folded or not.
+    if !folded || (o.page() is .Some(p) && p >= i) { return }
     // Whatever was inside is off screen now, so the caret and the selection move out.
     let end = o.end_of(i)
     if o.from is .Some(f) && f > i && f < end { o.from = .Some(i) }
