@@ -676,7 +676,9 @@ fn App.copy_rows(mut a: App) { let text = a.outline.copied(); a.copied = text.cl
 fn App.copy_text(mut a: App, move text: str) { a.errand = .Some(.Copy(move text)) }
 
 /// A line goes into the text. Several lines become rows, and rows we copied stay as they were.
-fn App.paste(mut a: App, text: str) {
+fn App.paste(mut a: App, from: str) {
+    // Some apps end lines the old Mac way or the Windows way.
+    let text = std.text.replace(std.text.replace(from, "\r\n", "\n"), "\r", "\n")
     if text.len() == 0 { return }
     let lines: u64 = 0
     for l in split_lines(text) { if l.trim().len() > 0 { lines += 1 } }
@@ -916,6 +918,9 @@ fn App.sync(mut a: App) {
     let text = a.row().text.clone()
     let caret = a.outline.caret
     a.field.set(text)
+    // The field has no odd line breaks, so it can be shorter, and then the caret would be somewhere
+    // else in each.
+    if a.field.value.len() != text.len() { let i = a.outline.at; a.outline.rows[i].text = a.field.value.clone() }
     // This snaps to whole letters and emoji, which can be several characters long.
     a.field.select(caret, caret)
     a.outline.caret = a.field.selection.caret

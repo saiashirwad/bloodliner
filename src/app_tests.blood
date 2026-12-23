@@ -271,6 +271,30 @@ test "a bullet can go away while the mouse holds it" {
     }
 }
 
+test "a row with an odd line break in it can be edited, and is left alone until it is" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\u{2028}b\tc\n- d\n")?
+        let b = Bench.open("Plan")?
+        b.wait(3000)
+        assert says("Plan") == "- a\u{2028}b\tc\n- d\n"
+        b.key(.Enter)
+        b.say("e")
+        b.wait(3000)
+        assert says("Plan") == "- a b c\n- e\n- d\n"
+    }
+}
+
+test "lines from any app become rows, whatever they end with" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        for text in ["b\nc\n", "b\r\nc\r\n", "b\rc"] {
+            put("Plan", "- a\n")?
+            let b = Bench.open("Plan")?
+            b.give(.Paste { text: text.clone() })
+            assert b.rows() == "- a\n- b\n- c\n"
+        }
+    }
+}
+
 test "the page scrolls back when what's below goes away" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?
