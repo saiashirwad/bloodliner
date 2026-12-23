@@ -365,7 +365,14 @@ pub fn Library.add_folder(mut l: Library, folder: str) needs { std.sys.Fs } fail
 }
 
 /// Gives a note, or a folder with everything in it, a new name or place. Links are fixed to match.
+/// It fails if something is there already. It looks at the folder first, because the notes with
+/// links to fix are written again, and another app may have changed them.
 pub fn Library.rename(mut l: Library, from: str, to: str, folder: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = l.scan()?
+    let there = if folder { "${l.root}/$to" } else { l.file(to) }
+    // The same name with other capitals is the same file on most Macs.
+    let same = std.text.lower(from) == std.text.lower(to)
+    if !same && std.sys.Fs.exists(there)? { fail std.sys.io(std.sys.IoKind.Exists, there) }
     let moves: Vec<(u64, str)> = []
     for i in 0..l.notes.len() { if new_name(l.notes[i].name, from, to, folder) is .Some(name) { moves.push((i, name)) } }
     let next = l.moved(moves)

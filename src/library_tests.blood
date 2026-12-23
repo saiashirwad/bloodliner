@@ -187,3 +187,32 @@ test "code on one line doesn't hide the links below it" {
 }
 
 test "names never end in a space" { assert clean_name("Plan .md") == .Some("Plan") && clean_name("a/ .md ") == .Some("a/md") }
+
+test "renaming never overwrites another note" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        std.sys.Fs.make_dir_all("/n")?
+        let l = Library { root: "/n" }
+        l.save("Plan", "- mine\n")?
+        l.save("Work/Plan", "- other\n")?
+        let failed = (try l.rename("Plan", "Work/Plan", false)) is .Err(_)
+        assert failed && std.sys.Fs.read_text("/n/Work/Plan.md")? == "- other\n" && l.read("Plan") == .Some("- mine\n")
+        // One it couldn't read isn't in the library, but it's still a file.
+        std.sys.Fs.write("/n/Odd.md", [255, 254])?
+        assert (try l.rename("Plan", "Odd", false)) is .Err(_)
+        assert std.sys.Fs.read("/n/Odd.md")? == [255, 254]
+        l.rename("Plan", "PLAN", false)?
+        assert l.find("plan") is .Some(_)
+    }
+}
+
+test "renaming keeps what another app has written since the last look" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        std.sys.Fs.make_dir_all("/n")?
+        let l = Library { root: "/n" }
+        l.save("Plan", "- a\n")?
+        l.save("Home", "- see [[Plan]]\n")?
+        write_file("/n/Home.md", "- see [[Plan]]\n- added elsewhere\n")?
+        l.rename("Plan", "Ideas", false)?
+        assert std.sys.Fs.read_text("/n/Home.md")? == "- see [[Ideas]]\n- added elsewhere\n"
+    }
+}
