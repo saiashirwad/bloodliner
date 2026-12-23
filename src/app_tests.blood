@@ -1064,6 +1064,16 @@ test "a folder that goes away for a while, as on a drive, comes back without a c
     }
 }
 
+test "a note another app only just made opens, folder and all" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- [[Work/New]]\n")?
+        let b = Bench.open("Plan")?
+        put("Work/New", "- hi\n")?
+        b.run(.FollowLink)
+        assert b.stage.app.name == "Work/New" && b.here() == "hi" && b.wrong(false) == ""
+    }
+}
+
 test "a message stays long enough to read, and then goes" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?

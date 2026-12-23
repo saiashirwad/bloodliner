@@ -177,7 +177,11 @@ fn App.show(mut a: App, name: str) needs { World } {
     a.missing = ""
     a.scroll = 0.0
     // It may have come from another app since the last look.
-    if a.library.find(name) is .None && a.library.read(name) is .Says { text } { a.library.note_seen(name, text) }
+    if a.library.find(name) is .None && a.library.read(name) is .Says { text } {
+        a.library.note_seen(name, text)
+        // Its folder may be new too.
+        let _ = a.scan()
+    }
     let text = a.seen()
     let kept = a.shelf.find_index { s => s.name == name && (s.text == text || s.unsaved()) }
     if kept is .Some(i) && a.shelf.try_remove(i) is .Some(s) {
