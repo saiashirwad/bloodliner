@@ -122,6 +122,8 @@ test "typed names become names a file can have" {
     assert clean_name("/a//b.md") == .Some("a/b")
     assert clean_name("../..secret") == .Some("secret")
     assert clean_name(" / ") == .None
+    assert clean_name("a:b|c\\d\te[f]") == .Some("a-b-c-d-e-f-")
+    assert clean_name(".md") == .Some("md") && clean_name("a.md.md") == .Some("a.md") && clean_name("Café 日本") == .Some("Café 日本")
 }
 
 test "a folder of files becomes a library, and only changes are read again" {
@@ -189,9 +191,12 @@ test "links to names with brackets in them still lead there after a move" {
     }
 }
 
-test "code on one line doesn't hide the links below it" {
-    assert links_in("```code```\n[[Plan]]\n").len() == 1
-    assert links_in("* ```\n  [[Plan]]\n  ```\n[[A]]\n1. ```\n[[B]]\n```\n").len() == 1
+test "links in code don't count, wherever the code is" {
+    let cases = [
+        ("```code```\n[[A]]\n", "A1"), ("* ```\n  [[A]]\n  ```\n[[B]]\n", "B3"), ("1. ```\n   [[A]]\n   ```\n[[B]]\n", "B3"), ("~~~\n[[A]]\n~~~\n[[B]]\n", "B3")
+        ("- ```sh\n  [[A]]\n  ```\n- [[B]] `[[C]]` [[D]]\n", "B3 D3"), ("````\n[[A]]\n````\n[[B]]\n", "B3"), ("``\n[[A]]\n", "A1"), ("-\n[[A]]\n", "A1")
+    ]
+    for (text, want) in cases { assert std.text.join(["${p.to}${p.line}" for p in links_in(text)], " ") == want }
 }
 
 test "names never end in a space" { assert clean_name("Plan .md") == .Some("Plan") && clean_name("a/ .md ") == .Some("a/md") }
@@ -250,4 +255,28 @@ fn mention_some_notes(mut random: std.Tape) needs { std.test.Asserts } {
         }
         assert ["${p.name} ${p.line} ${p.text}" for p in l.mentions(l.notes[me].name)] == want
     }
+}
+
+test "a note that's gone can't be found" {
+    provide { std.sys.MemFs, Trash.Gone } {
+        std.sys.Fs.make_dir_all("/n")?
+        let l = Library { root: "/n" }
+        for name in ["A", "B", "Work/C", "Workshop"] { l.save(name, "[[C]] [[B]]\n")? }
+        l.delete("Work", true)?
+        assert l.find("Work/C") is .None && l.resolve("C", "A") is .None && l.find("Workshop") is .Some(_)
+        l.rename("B", "D", false)?
+        assert l.find("B") is .None && l.resolve("B", "A") is .None && l.folders == []
+        l.delete("D", false)?
+        assert l.find("d") is .None && [e.name.clone() for e in l.notes] == ["A", "Workshop"]
+        std.sys.Fs.remove("/n/A.md")?
+        assert l.scan()? && l.find("A") is .None && l.read("A") is .None
+    }
+}
+
+test "search gives the lines, bare, up to a limit" {
+    let l = Library { root: "/n" }
+    l.put("A", "# Plan\n- [ ] plan b\n\t* PLANNING\nno\n", Stamp {})
+    l.put("B", "- [x] the plan\n", Stamp {})
+    assert ["${p.name}${p.line} ${p.text}" for p in l.search("plan", 9)] == ["A0 Plan", "A1 plan b", "A2 PLANNING", "B0 the plan"]
+    assert l.search("plan", 2).len() == 2 && l.search("  ", 9).len() == 0 && l.search("plan c", 9).len() == 0
 }
