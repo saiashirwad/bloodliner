@@ -1,56 +1,40 @@
-/// The notes a new folder starts with. They show what the app does by doing it.
+/// One page to start with: how to write, select, link and find your way around.
 namespace bloodliner
 
 const WELCOME: str = """
-- Welcome to Bloodliner. This is an outline: everything is a row, and rows can hold other rows.
-  - **Enter** makes a new row, **Tab** tucks it under the one above, and **Shift-Tab** brings it back out
-  - Click a bullet to look at just that row, and the arrow next to it to fold it away
-  - Drag a bullet to move a row with everything in it
-- [ ] Try selecting a few rows: press **Esc**, then **Shift-Down**
-- [ ] Then move them with **Option-Up** and **Option-Down**
-- [x] Cmd-Enter turns a row into a to-do, and checks it off
-- Write [[ to link to another note, like [[Keyboard shortcuts]]
-  - Links go both ways: at the bottom of a note you see everything that links to it
-  - Web links work too: [Blood](https://blood-lang.org), the language this is written in
-- *Italic*, **bold**, `code`, ~~gone~~ and ==important==, all plain Markdown
-- Three backticks and **Enter** start a block of code, and **Cmd-Enter** goes on below it
-- ```js
-  const notes = ["plain", "files"] // coloured, and all in one row
-  ```
-- **Cmd-K** finds any note, any words in any note, and anything the app can do
-- Your notes are ordinary files in a folder, so any other app can read them. #plain-files
+# Welcome to Bloodliner
+
+Your notes are ordinary Markdown files in a folder. Everything is a row, and rows can hold other rows.
+
+## Write
+- Enter makes a row. Tab tucks it under the one above; Shift-Tab brings it back out.
+- Option-Up / Option-Down move a row. Click its arrow to fold it away, or its bullet to look inside.
+- Cmd-Enter turns a row into a to-do, then checks it off. In a code block, it goes on below.
+- Three backticks and Enter start a coloured code block. Cmd-Shift-E turns selected rows into code, or back into rows.
+- Cmd-B / Cmd-I / Cmd-E format selected text: **bold**, *italic*, or `code`. Use ~~strike~~ and ==highlight== too.
+- Paste a picture, or drop it on the window. It gets saved next to the note.
+
+## Select and move
+- Esc selects this row; Esc again returns to where the caret was. Shift-Up / Shift-Down select more.
+- Cmd-A selects text, then the row, then every row. Cmd-C / Cmd-X / Cmd-V copy, cut and paste rows.
+- Drag a bullet to move a row and everything nested beneath it.
+
+## Link and find
+- Type [[ to link to a page. Links go both ways; pages that link here are listed below.
+- [Blood](https://blood-lang.org) is the language Bloodliner is written in. #plain-files
+- Cmd-K finds notes, words in notes, and commands. Type > to search commands.
+- Cmd-O follows the link at the caret. Cmd-[ / Cmd-] go back and forward.
+
+## Folders and the window
+- Cmd-N makes a note; Cmd-D opens today's note.
+- Cmd-period looks inside a row; Cmd-comma steps back out. Cmd-Up / Cmd-Down fold or unfold it.
+- Cmd-backslash shows or hides the sidebar.
+
+**Try it:** select a few rows with Esc and Shift-Down, then move them with Option-Up.
 """
 
-const SHORTCUTS: str = """
-- # Writing
-  - Enter: new row
-  - Tab, Shift-Tab: one level in or out
-  - Option-Up, Option-Down: move the row
-  - Cmd-Enter: to do, then done, then neither
-  - Cmd-B, Cmd-I, Cmd-E: bold, italic, code
-  - Backspace at the start: join the row above
-  - Cmd-Shift-E: turn rows into code, or back into rows
-  - Cmd-Enter in code: go on below it
-- # Selecting rows
-  - Esc: select the row, or go back to its text
-  - Shift-Up, Shift-Down: select more
-  - Cmd-A: all the text, then the row, then every row
-  - Cmd-C, Cmd-X, Cmd-V: copy, cut and paste whole rows
-- # Getting around
-  - Cmd-K: find anything
-  - Cmd-N: new note
-  - Cmd-D: today's note
-  - Cmd-O: follow the link at the caret
-  - Cmd-[ and Cmd-]: back and forward
-  - Cmd-period, Cmd-comma: look at just this row, or step back out
-  - Cmd-Up, Cmd-Down: fold and unfold
-  - Cmd-backslash: hide the sidebar
-- Back to [[Welcome]]
-"""
-
+/// Writes the one starter note when this folder is empty.
 pub fn write_welcome(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(root)?
-    let l = Library { root: root.clone() }
-    l.save("Welcome", WELCOME)?
-    l.save("Keyboard shortcuts", SHORTCUTS)?
+    Library { root: root.clone() }.save("Welcome", WELCOME)?
 }
