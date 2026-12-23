@@ -25,3 +25,12 @@ test "zooming to a row that's gone, or has no room inside, zooms all the way out
     o.zoom_to(.Some(1))
     assert o.zoom is .None && o.at == 1
 }
+
+test "going to a row brings it on screen" {
+    let o = Outline.from_markdown("- a\n  - b\n- c\n  - d\n")
+    o.fold_all(true)
+    o.go(2, 0)
+    o.zoom_in()
+    o.pick(1)
+    assert o.zoom is .None && o.at == 1 && o.visible() == [0, 1, 2]
+}

@@ -170,8 +170,16 @@ fn letter_at(text: str, at: u64) -> u64 {
 
 fn Outline.go_end(mut o: Outline, i: u64) { let end = o.rows[i].text.len(); o.go(i, end) }
 
+/// Goes to a row by id. If it's folded away or on another page, it's brought back on screen first.
 pub fn Outline.pick(mut o: Outline, id: u64) {
-    if o.find(id) is .Some(i) && (i != o.at || o.from is .Some(_)) { o.go_end(i) }
+    let .Some(i) = o.find(id) else { return }
+    if i == o.at && o.from is .None { return }
+    if !o.visible().contains(i) {
+        if o.page() is .Some(p) && (i < p || i >= o.end_of(p)) { o.zoom = .None }
+        o.reveal(i)
+        o.rev += 1
+    }
+    o.go_end(i)
 }
 
 pub fn Outline.up(mut o: Outline) { let caret = o.caret; if o.above(o.at) is .Some(i) { o.go(i, caret) } }
