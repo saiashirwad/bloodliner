@@ -308,6 +308,30 @@ test "the caret stays in sight when the window gets smaller, unless you've scrol
     }
 }
 
+test "a copy or a new name never lands on a note another app only just made" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
+        put("Plan", "- a\n")?
+        put("Ideas", "- [[Plan]]\n")?
+        let b = Bench.open("Plan")?
+        b.say(" mine")
+        put("Plan", "- theirs\n")?
+        put("Plan (my copy)", "- there already\n")?
+        b.wait(400)
+        assert says("Plan") == "- theirs\n" && says("Plan (my copy)") == "- there already\n" && says("Plan (my copy) 2") == "- a mine\n"
+        put("Goal", "- new\n")?
+        b.give(.Box { msg: .Close })
+        b.stage.app.rename("Plan", "Goal", false)
+        assert says("Goal") == "- new\n" && says("Plan") == "- theirs\n" && b.stage.app.problem.len() > 0
+        // A file that isn't text isn't in the sidebar, but it's still someone's.
+        std.sys.Fs.write("$HOME/Odd.md", [255, 254, 0])?
+        b.wait(2500)
+        b.stage.app.rename("Plan", "Odd", false)
+        assert std.sys.Fs.read("$HOME/Odd.md")? == [255, 254, 0] && says("Plan") == "- theirs\n"
+        b.stage.app.rename("Plan", "plan", false)
+        assert says("plan") == "- theirs\n" && b.stage.app.name == "plan" && says("Ideas") == "- [[Plan]]\n"
+    }
+}
+
 test "the page scrolls back when what's below goes away" {
     provide { std.sys.MemFs, std.sys.Clock.Test, Trash.Kept, ui.desktop.Host.Memory, PictureReader } {
         put("Plan", "- a\n")?

@@ -225,7 +225,7 @@ fn App.settle(mut a: App, move ours: str) needs { World } {
         .Write => if a.write(name, ours) { a.saved = a.outline.rev }
         .Take => a.take(now)
         .Fork => {
-            let spare = a.library.free_name("$name (my copy)")
+            let spare = a.free_name("$name (my copy)")
             if !a.write(spare, ours) { return }
             a.take(now)
             a.problem = "Another app changed this note too. What you wrote is in “${title_of(spare)}”."
@@ -237,12 +237,20 @@ fn App.settle(mut a: App, move ours: str) needs { World } {
 /// carry on in a copy.
 fn App.step_aside(mut a: App, ours: str) needs { World } {
     let old = a.name.clone()
-    let spare = a.library.free_name("$old (my copy)")
+    let spare = a.free_name("$old (my copy)")
     if !a.write(spare, ours) { return }
     a.name = spare.clone()
     a.saved = a.outline.rev
     a.sidebar.show(spare)
     a.problem = "“${title_of(old)}” can't be read any more, so you're now writing in “${title_of(spare)}”."
+}
+
+/// A name that's free on the disk too, where another app may have just used it.
+fn App.free_name(a: App, name: str) -> str needs { World } {
+    let out = a.library.free_name(name)
+    let n: u64 = 2
+    while a.library.find(out) is .Some(_) || !(a.library.read(out) is .Gone) { out = "$name $n"; n += 1 }
+    out
 }
 
 fn App.write(mut a: App, name: str, text: str) -> bool needs { World } {
@@ -265,10 +273,13 @@ fn App.take(mut a: App, text: str) needs { World } {
 /// Gives a note or folder a new name or place, and fixes the links to it.
 fn App.rename(mut a: App, from: str, to: str, folder: bool) needs { World } {
     if from == to { return }
-    let taken = if folder { a.library.folders.contains(to) } else { a.library.find(to) is .Some(i) && a.library.notes[i].name != from }
-    if taken { a.problem = "There's already something called “${title_of(to)}” there."; return }
-    // This reads what other apps changed first, so fixing links in those notes can't undo that.
+    // This reads what other apps changed first, so fixing links in those notes can't undo that, and
+    // a note that was only just made isn't written over.
     a.look()
+    // To macOS, a name with other capitals is the same file, and that's fine if it's this one.
+    let same = std.text.lower(from) == std.text.lower(to)
+    let taken = if folder { a.library.folders.contains(to) } else { !same && !(a.library.read(to) is .Gone) }
+    if taken { a.problem = "There's already something called “${title_of(to)}” there."; return }
     if !folder && a.library.find(from) is .None { a.name = to.clone(); a.sidebar.show(to); return }
     try { a.library.rename(from, to, folder)?; a.problem = "" } catch { std.sys.IoError { kind, .. } => { a.problem = "Couldn't rename “${title_of(from)}”: $kind"; return } }
     if folder { a.sidebar.renamed(from, to) }
